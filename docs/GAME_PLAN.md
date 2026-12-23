@@ -1,6 +1,6 @@
 # Metro Chalok (মেট্রো চালক): game design plan
 
-Version 1 plan, 23 December 2026. Status: waiting for approval.
+Version 1 plan, 23 December 2026. Status: approved.
 
 ## 1. The game
 
