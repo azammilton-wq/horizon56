@@ -1,143 +1,237 @@
 class_name Track
 extends Node3D
-## Builds everything along the line that does not move.
+## Builds everything along the line, and moves its screen doors and signals.
 ##
 ## Across the track, x = 0 is the centreline of the player's track, which is the left one
 ## of two. The other track is at x = TRACK_SPACING. Heights are measured from the rail top.
+##
+## Repeated pieces are made once (LineParts, StationParts) and drawn with MultiMesh. Every
+## part has a visibility range, with a simple version further away.
 
 const TRACK_SPACING := 4.4
 const MIDDLE := TRACK_SPACING / 2.0
+const RAIL_X := 0.7525  # rail from the track centreline; 1.435 m between the inner faces
 
-const CHUNK_M := 150.0
+const CHUNK_M := 75.0
 const RING_M := 5.0
-## The line is drawn past both ends of the driven track.
-const BEFORE_M := 300.0
+## The line is drawn past both ends of the driven track. The start puts every platform on
+## the 2.5 m grid of the track pieces.
+const START_M := -749.5
 const AFTER_M := 750.0
 const PIER_EVERY_M := 30.0
 const POLE_EVERY_M := 37.5
-const SLEEPER_EVERY_M := 0.75
+const SLEEPER_EVERY_M := 0.625
 
 ## Each part disappears at this distance from its centre.
-const STRUCTURE_RANGE := 1000.0
-const DETAIL_RANGE := 400.0
-const SLEEPER_RANGE := 260.0
+const STRUCTURE_RANGE := 1300.0
+const NEAR_RANGE := 170.0
+const CLIP_RANGE := 95.0
+const DETAIL_RANGE := 520.0
 
 const BASE_Y := -0.28  # track slab
 const PARAPET_Y := 0.75
 const DECK_LEFT := -2.75
 const DECK_RIGHT := TRACK_SPACING - DECK_LEFT
 const GIRDER_Y := -2.3
+const GIRDER_HALF := 1.75
 const CONTACT_WIRE_Y := 5.0
 const CARRIER_WIRE_Y := 5.9
+const CARRIER_SAG := 0.42
 const SIGN_X := -2.3  # signals and boards beside the player's track
 
-const CONCRETE := Color(0.66, 0.65, 0.62)
-const CONCRETE_DARK := Color(0.5, 0.49, 0.47)
-const SLAB := Color(0.56, 0.55, 0.53)
-const SLEEPER := Color(0.4, 0.39, 0.38)
-const RAIL_TOP := Color(0.78, 0.79, 0.8)
-const RAIL_SIDE := Color(0.36, 0.27, 0.22)
-const STEEL := Color(0.45, 0.48, 0.5)
-const WIRE := Color(0.16, 0.16, 0.17)
+## Branch from the depot north-west of Uttara North. It runs beside the station on its own
+## viaduct and joins the other track south of it.
+const DEPOT_X := 14.8
+const DEPOT_HALF := 2.75
+const DEPOT_TURN_M := 40.0
+const DEPOT_JOIN_FROM_M := 230.5
+const DEPOT_JOIN_TO_M := 390.5
+const DEPOT_TURN := 0.0006
+
+const WIRE := Color(0.30, 0.19, 0.13)
 const ROAD := Color(0.27, 0.27, 0.28)
 const BLACK := Color(0.05, 0.05, 0.06)
 const WHITE := Color(0.95, 0.95, 0.93)
 const RED := Color(0.85, 0.08, 0.07)
 const YELLOW := Color(0.98, 0.78, 0.08)
-const GREEN := Color(0.1, 0.9, 0.35)
 
-## Signals beside the player's track: at_m and proceed (green, otherwise red).
+enum Aspect { GREEN, YELLOW, RED }
+const LAMPS: Array[Color] = [Color(0.02, 1.0, 0.36), Color(1.0, 0.62, 0.0), Color(1.0, 0.03, 0.02)]
+
+## Signals beside the player's track: at_m, aspect, proceed (not red), and station, the
+## index of the station that a departure signal belongs to, or -1.
 var signals: Array[Dictionary] = []
 
 var _route: RouteData
-var _paint: StandardMaterial3D
-var _glow: StandardMaterial3D
-var _font: Font
+var _stations: Array[Node3D] = []
+var _open_station := -1
+var _open_fraction := 0.0
+var _lamps: MultiMesh
 
 
-func build(route: RouteData) -> void:
+func build(route: RouteData, with_ground: bool = true) -> void:
 	for child in get_children():
 		remove_child(child)
 		child.queue_free()
 	_route = route
-	_font = load("res://track/fonts/HindSiliguri-SemiBold.ttf")
-	_paint = _new_material()
-	_glow = _new_material()
-	_glow.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_stations.clear()
+	_open_station = -1
+	_open_fraction = 0.0
 	signals = _place_signals()
 
-	_add_ground()
-	var sleeper := _sleeper_mesh()
-	var start := -BEFORE_M
-	while start < route.total_length + AFTER_M - 1.0:
-		_add_chunk(start, start + CHUNK_M, sleeper)
-		start += CHUNK_M
-	var station := StationBuilder.new(route, _paint, _glow, _font)
+	if with_ground:
+		_add_ground()
+	_add_line()
+	_add_overhead()
+	_add_depot_branch()
+	_add_signs()
+	var builder := StationBuilder.new(route)
 	for i in route.stations.size():
-		add_child(station.build(i))
+		var station := builder.build(i)
+		add_child(station)
+		_stations.append(station)
 
 
-## Shows a mesh up to `distance` metres away.
-static func limit_range(node: GeometryInstance3D, distance: float) -> void:
+## Moves the screen doors beside the train and sets the signals. Call it every frame.
+func update_from(sim: TrainSim) -> void:
+	var at := _station_at(sim.position_m)
+	if at != _open_station and _open_station >= 0:
+		StationBuilder.set_doors(_stations[_open_station], 0.0)
+		_open_fraction = 0.0
+	if at >= 0 and (at != _open_station or sim.door_fraction != _open_fraction):
+		StationBuilder.set_doors(_stations[at], sim.door_fraction)
+		_open_fraction = sim.door_fraction
+	_open_station = at
+	_update_signals(sim)
+
+
+## The station whose platform the train front is at, or -1.
+func _station_at(m: float) -> int:
+	for i in _route.stations.size():
+		if m > _route.stations[i].platform_start_m and m <= _route.stations[i].platform_end_m + 5.0:
+			return i
+	return -1
+
+
+## Shows a mesh between `from` and `distance` metres away.
+static func limit_range(node: GeometryInstance3D, distance: float, from := 0.0) -> void:
 	node.visibility_range_end = distance
-	node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	node.visibility_range_begin = from
 
 
-func _new_material() -> StandardMaterial3D:
-	var material := StandardMaterial3D.new()
-	material.vertex_color_use_as_albedo = true
-	material.vertex_color_is_srgb = true
-	material.shading_mode = BaseMaterial3D.SHADING_MODE_PER_VERTEX
-	material.specular_mode = BaseMaterial3D.SPECULAR_DISABLED
-	material.roughness = 1.0
-	return material
+static func many(mesh: Mesh, at: Array[Transform3D], colors: Array[Color] = []) -> MultiMeshInstance3D:
+	var multi := MultiMesh.new()
+	multi.transform_format = MultiMesh.TRANSFORM_3D
+	multi.use_colors = not colors.is_empty()
+	multi.mesh = mesh
+	multi.instance_count = at.size()
+	for i in at.size():
+		multi.set_instance_transform(i, at[i])
+		if multi.use_colors:
+			multi.set_instance_color(i, colors[i])
+	var node := MultiMeshInstance3D.new()
+	node.multimesh = multi
+	node.set_meta("at", at)  # headless tests cannot read a MultiMesh back
+	return node
 
+
+# --- Signals ---
 
 func _place_signals() -> Array[Dictionary]:
 	var list: Array[Dictionary] = []
 	var count := _route.stations.size()
 	for i in count:
 		var here := _route.stations[i]
-		list.append({"at_m": here.platform_end_m + 6.0, "proceed": i < count - 1})
+		list.append(_signal(here.platform_end_m + 6.0, i))
 		if i == count - 1:
 			break
 		var ahead: float = _route.stations[i + 1].platform_start_m
 		if ahead - here.platform_end_m > 500.0:
-			list.append({"at_m": roundf((ahead + here.platform_end_m) / 2.0), "proceed": true})
-		list.append({"at_m": ahead - 60.0, "proceed": true})
+			list.append(_signal(roundf((ahead + here.platform_end_m) / 2.0), -1))
+		list.append(_signal(ahead - 60.0, -1))
+	list[-1].aspect = Aspect.RED
+	list[-1].proceed = false
 	return list
 
 
-func _add_chunk(from_m: float, to_m: float, sleeper: Mesh) -> void:
-	var origin := _route.transform_at((from_m + to_m) / 2.0).origin
-	var solid := MeshBatch.new(origin)
-	var glow := MeshBatch.new(origin)
-	var detail := MeshBatch.new(origin)
-	var rings := _rings(from_m, to_m)
-	solid.sweep(rings, _deck_strips() + _rail_strips(0.0) + _rail_strips(TRACK_SPACING))
-	for part in _outside_platforms(from_m, to_m):
-		solid.sweep(_rings(part.x, part.y), _parapet_strips())
-	_add_piers(solid, from_m, to_m)
-	_add_signs(solid, glow, from_m, to_m)
-	_add_overhead(detail, rings, from_m, to_m)
-
-	var mesh := ArrayMesh.new()
-	solid.add_to(mesh, _paint)
-	glow.add_to(mesh, _glow)
-	_add_mesh("Line%d" % roundi(from_m), mesh, origin, STRUCTURE_RANGE)
-	var overhead := ArrayMesh.new()
-	detail.add_to(overhead, _paint)
-	_add_mesh("Overhead%d" % roundi(from_m), overhead, origin, DETAIL_RANGE)
-	_add_sleepers(sleeper, origin, from_m, to_m)
+func _signal(at_m: float, station: int) -> Dictionary:
+	var aspect := Aspect.RED if station >= 0 else Aspect.GREEN
+	return {"at_m": at_m, "station": station, "aspect": aspect, "proceed": aspect != Aspect.RED}
 
 
-func _add_mesh(title: String, mesh: Mesh, at: Vector3, distance: float) -> void:
-	var node := MeshInstance3D.new()
-	node.name = title
-	node.mesh = mesh
-	node.position = at
-	limit_range(node, distance)
-	add_child(node)
+## Red behind the train front. A departure signal stays red until its station has been
+## served and the train doors are closed. The last one before a red signal shows yellow.
+func _update_signals(sim: TrainSim) -> void:
+	var next_is_red := true
+	for i in range(signals.size() - 1, -1, -1):
+		var item := signals[i]
+		var red: bool = item.at_m < sim.position_m
+		if item.station >= 0:
+			red = red or item.station == signals[-1].station or sim.next_station <= item.station \
+					or sim.doors != TrainSim.Doors.CLOSED
+		var aspect := Aspect.RED if red else Aspect.YELLOW if next_is_red and item.station < 0 else Aspect.GREEN
+		next_is_red = red
+		if aspect != item.aspect:
+			item.aspect = aspect
+			item.proceed = aspect != Aspect.RED
+			_show_lamp(i)
+
+
+func _show_lamp(i: int) -> void:
+	var item := signals[i]
+	item.lamp = _route.transform_at(item.at_m).translated_local(Vector3(SIGN_X, LineParts.lamp_height(item.aspect), 0))
+	_lamps.set_instance_transform(i, item.lamp)
+	_lamps.set_instance_color(i, LAMPS[item.aspect])
+
+
+# --- Viaduct ---
+
+func _add_line() -> void:
+	var module := LineParts.track_module()
+	var module_far := LineParts.track_module_far()
+	var clips := LineParts.clips()
+	var wall := LineParts.wall_module()
+	var wall_far := LineParts.wall_module_far()
+	var step := LineParts.MODULE_M
+	var start := START_M
+	while start < _route.total_length + AFTER_M - 1.0:
+		var end := start + CHUNK_M
+		var middle := _route.transform_at((start + end) / 2.0).origin
+		var tracks: Array[Transform3D] = []
+		var walls: Array[Transform3D] = []
+		for i in roundi(CHUNK_M / step):
+			var m := start + (i + 0.5) * step
+			var frame := _route.transform_at(m)
+			frame.origin -= middle
+			tracks.append(frame)
+			if _near_platform(m, 0.0):
+				continue
+			walls.append(frame)
+			if not (m > _depot_open_m() and m < DEPOT_JOIN_TO_M):
+				walls.append(frame * StationBuilder.side(true) * Transform3D(Basis(Vector3.UP, PI), Vector3.ZERO))
+		var title := "%d" % roundi(start)
+		_add_many("Track" + title, module, tracks, middle, NEAR_RANGE)
+		_add_many("TrackFar" + title, module_far, tracks, middle, STRUCTURE_RANGE, NEAR_RANGE)
+		_add_many("Clips" + title, clips, tracks, middle, CLIP_RANGE)
+		if not walls.is_empty():
+			_add_many("Walls" + title, wall, walls, middle, NEAR_RANGE)
+			_add_many("WallsFar" + title, wall_far, walls, middle, STRUCTURE_RANGE, NEAR_RANGE)
+		var kit := MeshKit.new(middle)
+		var rings := _rings(start, end)
+		var slab := [Vector2(DECK_LEFT, BASE_Y), Vector2(DECK_RIGHT, BASE_Y), Color(0.80, 0.79, 0.76, 0.9)]
+		kit.of("concrete").sweep(rings, [slab] + LineParts.girder_strips(MIDDLE, DECK_RIGHT - MIDDLE, GIRDER_HALF), start)
+		for centre: float in [0.0, TRACK_SPACING]:
+			kit.of("rust").sweep(rings, LineParts.rail_strips(centre), start)
+			kit.of("rail").sweep(rings, LineParts.rail_head_strips(centre), start)
+		_add_mesh("Line" + title, kit.mesh(), middle, STRUCTURE_RANGE)
+		start = end
+	var pier := LineParts.pier(-_route.rail_height, MIDDLE, 2.35)
+	var joint := LineParts.span_joint(MIDDLE, DECK_RIGHT - MIDDLE, GIRDER_HALF)
+	var m := ceilf(START_M / PIER_EVERY_M) * PIER_EVERY_M
+	while m < _route.total_length + AFTER_M:
+		_add_mesh("Pier%d" % roundi(m), pier, Vector3.ZERO, STRUCTURE_RANGE).transform = _route.transform_at(m)
+		_add_mesh("Joint%d" % roundi(m), joint, Vector3.ZERO, DETAIL_RANGE).transform = _route.transform_at(m)
+		m += PIER_EVERY_M
 
 
 ## Track transforms for sweeping: every RING_M in curves, only the ends of straight parts.
@@ -153,103 +247,6 @@ func _rings(from_m: float, to_m: float) -> Array[Transform3D]:
 	return list
 
 
-## Parts of a chunk that have no platform, as (from, to).
-func _outside_platforms(from_m: float, to_m: float) -> Array[Vector2]:
-	var parts: Array[Vector2] = []
-	var at := from_m
-	for station in _route.stations:
-		var a: float = station.platform_start_m
-		var b: float = station.platform_end_m
-		if b <= at or a >= to_m:
-			continue
-		if a > at:
-			parts.append(Vector2(at, a))
-		at = minf(b, to_m)
-	if at < to_m:
-		parts.append(Vector2(at, to_m))
-	return parts
-
-
-func _deck_strips() -> Array:
-	var left := DECK_LEFT
-	var right := DECK_RIGHT
-	return [
-		[Vector2(left, BASE_Y), Vector2(right, BASE_Y), SLAB],
-		[Vector2(right, BASE_Y), Vector2(right, -0.6), CONCRETE],
-		[Vector2(right, -0.6), Vector2(MIDDLE + 2.6, -0.95), CONCRETE_DARK],
-		[Vector2(MIDDLE + 2.6, -0.95), Vector2(MIDDLE + 1.9, GIRDER_Y), CONCRETE],
-		[Vector2(MIDDLE + 1.9, GIRDER_Y), Vector2(MIDDLE - 1.9, GIRDER_Y), CONCRETE_DARK],
-		[Vector2(MIDDLE - 1.9, GIRDER_Y), Vector2(MIDDLE - 2.6, -0.95), CONCRETE],
-		[Vector2(MIDDLE - 2.6, -0.95), Vector2(left, -0.6), CONCRETE_DARK],
-		[Vector2(left, -0.6), Vector2(left, BASE_Y), CONCRETE],
-		[Vector2(-7.0 + MIDDLE, 0.12 - _route.rail_height),
-				Vector2(7.0 + MIDDLE, 0.12 - _route.rail_height), ROAD],
-	]
-
-
-func _parapet_strips() -> Array:
-	const THICK := 0.2
-	var strips := []
-	for x: float in [DECK_LEFT, DECK_RIGHT - THICK]:
-		var on_left := x < 0.0
-		strips.append([Vector2(x, -0.6 if on_left else BASE_Y), Vector2(x, PARAPET_Y), CONCRETE])
-		strips.append([Vector2(x, PARAPET_Y), Vector2(x + THICK, PARAPET_Y), CONCRETE])
-		strips.append([Vector2(x + THICK, PARAPET_Y), Vector2(x + THICK, BASE_Y if on_left else -0.6),
-				CONCRETE])
-	return strips
-
-
-func _rail_strips(centre: float) -> Array:
-	var strips := []
-	for side: float in [-1.0, 1.0]:
-		var x := centre + side * 0.7525  # 1.435 m between the inner faces
-		strips.append([Vector2(x - 0.035, BASE_Y), Vector2(x - 0.035, 0.0), RAIL_SIDE])
-		strips.append([Vector2(x - 0.035, 0.0), Vector2(x + 0.035, 0.0), RAIL_TOP])
-		strips.append([Vector2(x + 0.035, 0.0), Vector2(x + 0.035, BASE_Y), RAIL_SIDE])
-	return strips
-
-
-func _add_piers(batch: MeshBatch, from_m: float, to_m: float) -> void:
-	var m := ceilf(from_m / PIER_EVERY_M) * PIER_EVERY_M
-	while m < to_m - 0.01:
-		var frame := _route.transform_at(m)
-		var ground := -_route.rail_height
-		batch.box(frame, Vector3(MIDDLE - 2.3, -3.2, -1.1), Vector3(MIDDLE + 2.3, GIRDER_Y, 1.1),
-				CONCRETE, true)
-		batch.box(frame, Vector3(MIDDLE - 1.0, ground, -0.9), Vector3(MIDDLE + 1.0, -3.2, 0.9),
-				CONCRETE)
-		m += PIER_EVERY_M
-
-
-func _add_overhead(batch: MeshBatch, rings: Array[Transform3D], from_m: float, to_m: float) -> void:
-	var strips := []
-	for x: float in [0.0, TRACK_SPACING]:
-		for y: float in [CONTACT_WIRE_Y, CARRIER_WIRE_Y]:
-			var low := y
-			var high := y + 0.03
-			strips.append([Vector2(x - 0.02, low), Vector2(x, high), WIRE])
-			strips.append([Vector2(x, high), Vector2(x + 0.02, low), WIRE])
-			strips.append([Vector2(x + 0.02, low), Vector2(x - 0.02, low), WIRE])
-	batch.sweep(rings, strips)
-	var m := ceilf(from_m / POLE_EVERY_M) * POLE_EVERY_M
-	while m < to_m - 0.01:
-		if not _near_platform(m, 2.0):
-			var frame := _route.transform_at(m)
-			_add_pole(batch, frame, DECK_LEFT - 0.12, 0.0)
-			_add_pole(batch, frame, DECK_RIGHT + 0.12, TRACK_SPACING)
-		m += POLE_EVERY_M
-
-
-## A mast outside the parapet, with an arm that holds both wires of one track.
-func _add_pole(batch: MeshBatch, frame: Transform3D, x: float, track_x: float) -> void:
-	batch.box(frame, Vector3(x - 0.1, -0.6, -0.1), Vector3(x + 0.1, 6.6, 0.1), STEEL, true)
-	for y: float in [CONTACT_WIRE_Y + 0.25, CARRIER_WIRE_Y]:
-		batch.box(frame, Vector3(minf(x, track_x), y + 0.03, -0.03),
-				Vector3(maxf(x, track_x), y + 0.09, 0.03), STEEL, true)
-	batch.box(frame, Vector3(track_x - 0.02, CONTACT_WIRE_Y + 0.02, -0.02),
-			Vector3(track_x + 0.02, CARRIER_WIRE_Y, 0.02), STEEL)
-
-
 func _near_platform(m: float, margin: float) -> bool:
 	for station in _route.stations:
 		if m > station.platform_start_m - margin and m < station.platform_end_m + margin:
@@ -257,28 +254,198 @@ func _near_platform(m: float, margin: float) -> bool:
 	return false
 
 
-func _add_signs(solid: MeshBatch, glow: MeshBatch, from_m: float, to_m: float) -> void:
+# --- Overhead line ---
+
+func _add_overhead() -> void:
+	var portal := LineParts.portal()
+	var hanger := LineParts.roof_hanger(StationParts.chord_y(StationParts.MID) + 0.1)
+	var m := ceilf(START_M / POLE_EVERY_M) * POLE_EVERY_M
+	while m < _route.total_length + AFTER_M - POLE_EVERY_M:
+		var indoors := _near_platform(m, 2.0)
+		_add_mesh("Pole%d" % roundi(m), hanger if indoors else portal, Vector3.ZERO, DETAIL_RANGE).transform = _route.transform_at(m)
+		var outdoors := not indoors and not _near_platform(m + POLE_EVERY_M, 2.0)
+		var wires: Array = [[0.0, 0], [TRACK_SPACING, 0]]
+		if outdoors:
+			wires += [[LineParts.POST_X - 0.32, 1], [TRACK_SPACING - LineParts.POST_X + 0.32, 1]]
+		_add_wires("Wires", m, m + POLE_EVERY_M, wires, func(at: float) -> Transform3D: return _route.transform_at(at))
+		m += POLE_EVERY_M
+
+
+## Contact and carrier wires of both tracks between two supports, with droppers, and the
+## return cables on the outside of the posts. `wires` holds [side, 0 track or 1 return].
+func _add_wires(title: String, from_m: float, to_m: float, wires: Array, place: Callable) -> void:
+	const PARTS := 8
+	var origin: Vector3 = place.call((from_m + to_m) / 2.0).origin
+	var kit := MeshKit.new(origin)
+	var wire := kit.of("cable")
+	for item: Array in wires:
+		var contact: Array[Vector3] = []
+		var carrier: Array[Vector3] = []
+		for i in PARTS + 1:
+			var t := float(i) / PARTS
+			var frame: Transform3D = place.call(lerpf(from_m, to_m, t))
+			var sag := 4.0 * t * (1.0 - t)
+			if item[1] == 1:
+				carrier.append(frame * Vector3(item[0], 5.86 - sag * 0.75, 0))
+				continue
+			contact.append(frame * Vector3(item[0], CONTACT_WIRE_Y + 0.008, 0))
+			carrier.append(frame * Vector3(item[0], CARRIER_WIRE_Y - sag * CARRIER_SAG, 0))
+			if i > 0 and i < PARTS:
+				_wire(wire, [contact[-1], carrier[-1]], 0.005, WIRE, [0.0, 0.0])
+		var still: Array[float] = []
+		var swing: Array[float] = []
+		for i in PARTS + 1:
+			var t := float(i) / PARTS
+			still.append(0.0)
+			swing.append(4.0 * t * (1.0 - t) * (0.30 if item[1] == 1 else 0.03))
+		if item[1] == 0:
+			_wire(wire, contact, 0.010, WIRE, still)
+			_wire(wire, carrier, 0.011, WIRE, swing)
+		else:
+			_wire(wire, carrier, 0.016, Color(0.09, 0.09, 0.1), swing)
+	var node := _add_mesh("%s%d" % [title, roundi(from_m)], kit.mesh(), origin, DETAIL_RANGE)
+	node.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
+
+
+## A thin tube whose points move with the wind by `sway` metres.
+func _wire(batch: MeshBatch, path: Array[Vector3], radius: float, color: Color, sway: Array[float]) -> void:
+	for i in path.size() - 1:
+		var along := (path[i + 1] - path[i]).normalized()
+		var side := along.cross(Vector3.UP if absf(along.y) < 0.9 else Vector3.RIGHT).normalized()
+		var up := side.cross(along)
+		for k in 4:
+			var a := side * cos(TAU * k / 4.0) + up * sin(TAU * k / 4.0)
+			var b := side * cos(TAU * (k + 1) / 4.0) + up * sin(TAU * (k + 1) / 4.0)
+			var near := Color(color, sway[i])
+			var far := Color(color, sway[i + 1])
+			batch.corners([path[i] + a * radius, path[i] + b * radius, path[i + 1] + b * radius, path[i + 1] + a * radius],
+					[a, b, b, a], [near, near, far, far], [Vector2.ZERO, Vector2(0, 1), Vector2(1, 1), Vector2(1, 0)])
+
+
+# --- Depot branch ---
+
+## Distance of the depot track to the right of the player's track.
+static func depot_offset(m: float) -> float:
+	if m < DEPOT_TURN_M:
+		return DEPOT_X + (DEPOT_TURN_M - m) * (DEPOT_TURN_M - m) * DEPOT_TURN
+	return lerpf(DEPOT_X, TRACK_SPACING, smoothstep(DEPOT_JOIN_FROM_M, DEPOT_JOIN_TO_M, m))
+
+
+## Rail top on the depot track beside chainage m, with -Z along it.
+static func depot_transform_at(route: RouteData, m: float) -> Transform3D:
+	var at := route.transform_at(m)
+	var slope := (depot_offset(m + 0.5) - depot_offset(m - 0.5))
+	var here := at * Transform3D(Basis(Vector3.UP, -atan(slope)), Vector3(depot_offset(m), 0, 0))
+	return here
+
+
+## Where the two decks meet, on the track grid.
+static func _depot_open_m() -> float:
+	var m := DEPOT_JOIN_FROM_M
+	while depot_offset(m) - DEPOT_HALF > DECK_RIGHT + 0.02:
+		m += LineParts.MODULE_M
+	return m
+
+
+func _add_depot_branch() -> void:
+	var open := _depot_open_m()
+	var sleeper := MeshKit.new()
+	sleeper.of("concrete").bevel(Vector3(-1.2, -0.30, -0.12), Vector3(1.2, -0.146, 0.12), 0.025, LineParts.CONCRETE, "y")
+	for x: float in [-RAIL_X, RAIL_X]:
+		for out: float in [-1.0, 1.0]:
+			sleeper.of("rust").bevel(Vector3(x + out * 0.10 - 0.035, -0.146, -0.05), Vector3(x + out * 0.10 + 0.035, -0.105, 0.05), 0.01, Color.WHITE, "y")
+	var sleeper_mesh := sleeper.mesh()
+	var wall := LineParts.wall_module()
+	var wall_far := LineParts.wall_module_far()
+	var start := START_M
+	while start < DEPOT_JOIN_TO_M:
+		var end := minf(start + CHUNK_M, DEPOT_JOIN_TO_M)
+		var middle := depot_transform_at(_route, (start + end) / 2.0).origin
+		var kit := MeshKit.new(middle)
+		var rings: Array[Transform3D] = []
+		var m := start
+		while m < end - 0.01:
+			rings.append(depot_transform_at(_route, m))
+			m += RING_M
+		rings.append(depot_transform_at(_route, end))
+		var strips := LineParts.girder_strips(0.0, DEPOT_HALF, 1.0)
+		for strip: Array in strips:  # just under the main deck where they overlap
+			strip[0].y -= 0.012
+			strip[1].y -= 0.012
+		var slab := [Vector2(-DEPOT_HALF, BASE_Y - 0.012), Vector2(DEPOT_HALF, BASE_Y - 0.012), LineParts.CONCRETE_LOW]
+		kit.of("concrete").sweep(rings, [slab] + strips, start)
+		var titles := "%d" % roundi(start)
+		if start < open:
+			var stones: Array[Transform3D] = []
+			for ring in rings:
+				if stones.size() * RING_M + start <= open + 0.1:
+					stones.append(ring)
+			if stones.size() > 1:
+				kit.of("ballast").sweep(stones, [[Vector2(-2.05, BASE_Y), Vector2(-1.55, -0.175), Color.WHITE],
+						[Vector2(-1.55, -0.175), Vector2(1.55, -0.175), Color.WHITE],
+						[Vector2(1.55, -0.175), Vector2(2.05, BASE_Y), Color.WHITE]], start)
+			var sleepers: Array[Transform3D] = []
+			for i in roundi((minf(end, open) - start) / SLEEPER_EVERY_M):
+				var frame := depot_transform_at(_route, start + (i + 0.5) * SLEEPER_EVERY_M)
+				frame.origin -= middle
+				sleepers.append(frame)
+			if not sleepers.is_empty():
+				_add_many("DepotSleepers" + titles, sleeper_mesh, sleepers, middle, NEAR_RANGE + 60.0)
+		var tracks: Array[Transform3D] = []
+		for ring_m in rings.size():
+			if depot_offset(start + ring_m * RING_M) - TRACK_SPACING > 0.09:
+				tracks.append(rings[ring_m])
+		if tracks.size() > 1:
+			kit.of("rust").sweep(tracks, LineParts.rail_strips(0.0), start)
+			kit.of("rail").sweep(tracks, LineParts.rail_head_strips(0.0), start)
+		_add_mesh("Depot" + titles, kit.mesh(), middle, STRUCTURE_RANGE)
+		var walls: Array[Transform3D] = []
+		for i in roundi((end - start) / LineParts.MODULE_M):
+			var at := start + (i + 0.5) * LineParts.MODULE_M
+			var frame := depot_transform_at(_route, at)
+			frame.origin -= middle
+			walls.append(frame * Transform3D(Basis(Vector3.UP, PI), Vector3.ZERO))
+			if at < open:
+				walls.append(frame)
+		_add_many("DepotWalls" + titles, wall, walls, middle, NEAR_RANGE)
+		_add_many("DepotWallsFar" + titles, wall_far, walls, middle, STRUCTURE_RANGE, NEAR_RANGE)
+		start = end
+	var pier := LineParts.pier(-_route.rail_height, 0.0, 1.55)
+	var m := START_M + 15.0
+	while m < DEPOT_JOIN_TO_M - 60.0:
+		_add_mesh("DepotPier%d" % roundi(m), pier, Vector3.ZERO, STRUCTURE_RANGE).transform = depot_transform_at(_route, m)
+		m += PIER_EVERY_M
+	var mast := LineParts.mast()
+	m = ceilf(START_M / POLE_EVERY_M) * POLE_EVERY_M + 12.5
+	var place := func(at: float) -> Transform3D: return depot_transform_at(_route, at)
+	while m < DEPOT_JOIN_TO_M - 5.0:
+		if m < DEPOT_JOIN_TO_M - 40.0:
+			_add_mesh("DepotMast%d" % roundi(m), mast, Vector3.ZERO, DETAIL_RANGE).transform = place.call(m)
+		_add_wires("DepotWires", m, minf(m + POLE_EVERY_M, DEPOT_JOIN_TO_M), [[0.0, 0]], place)
+		m += POLE_EVERY_M
+
+
+# --- Signs along the track ---
+
+func _add_signs() -> void:
+	var post := LineParts.signal_post()
+	var at: Array[Transform3D] = []
+	var colors: Array[Color] = []
 	for item in signals:
-		if item.at_m >= from_m and item.at_m < to_m:
-			_add_signal(solid, glow, _route.transform_at(item.at_m), item.proceed)
+		var frame := _route.transform_at(item.at_m)
+		_add_mesh("Signal%d" % roundi(item.at_m), post, Vector3.ZERO, DETAIL_RANGE).transform = frame.translated_local(Vector3(SIGN_X, 0, 0))
+		at.append(frame.translated_local(Vector3(SIGN_X, LineParts.lamp_height(item.aspect), 0)))
+		colors.append(LAMPS[item.aspect])
+	var lamps := many(LineParts.lamp_disc(), at, colors)
+	lamps.name = "Lamps"
+	lamps.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	lamps.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
+	_lamps = lamps.multimesh
+	add_child(lamps)
 	for board in _speed_boards():
-		if board.x >= from_m and board.x < to_m:
-			_add_speed_board(solid, glow, _route.transform_at(board.x), roundi(board.y))
+		_add_speed_board(_route.transform_at(board.x), roundi(board.y))
 	for station in _route.stations:
-		if station.stop_m >= from_m and station.stop_m < to_m:
-			_add_stop_marker(solid, glow, station.stop_m)
-
-
-func _add_signal(solid: MeshBatch, glow: MeshBatch, frame: Transform3D, proceed: bool) -> void:
-	solid.box(frame, Vector3(SIGN_X - 0.06, BASE_Y, -0.06), Vector3(SIGN_X + 0.06, 2.2, 0.06), STEEL)
-	solid.box(frame, Vector3(SIGN_X - 0.22, 2.2, -0.12), Vector3(SIGN_X + 0.22, 3.5, 0.12), BLACK, true)
-	var colors: Array[Color] = [
-		GREEN if proceed else GREEN.darkened(0.85),
-		YELLOW.darkened(0.85),
-		RED.darkened(0.8) if proceed else RED.lightened(0.15),
-	]
-	for i in 3:
-		_disc(glow, frame.translated_local(Vector3(SIGN_X, 3.28 - i * 0.42, 0.13)), 0.15, colors[i])
+		_add_stop_marker(station.stop_m)
 
 
 ## Boards stand at every limit change, and after the first station. Next to a platform
@@ -300,68 +467,60 @@ func _speed_boards() -> Array[Vector2]:
 	return boards
 
 
-func _add_speed_board(solid: MeshBatch, glow: MeshBatch, frame: Transform3D, kmh: int) -> void:
-	solid.box(frame, Vector3(SIGN_X - 0.05, BASE_Y, -0.05), Vector3(SIGN_X + 0.05, 1.7, 0.05), STEEL)
-	solid.box(frame, Vector3(SIGN_X - 0.42, 1.7, -0.03), Vector3(SIGN_X + 0.42, 2.54, 0.03), STEEL, true)
-	var face := frame.translated_local(Vector3(SIGN_X, 2.12, 0.04))
-	_disc(glow, face, 0.41, RED)
-	_disc(glow, face.translated_local(Vector3(0, 0, 0.01)), 0.33, WHITE)
-	glow.text(face.translated_local(Vector3(0, 0, 0.02)), str(kmh), _font,
-			0.4 if kmh < 100 else 0.32, BLACK)
+func _add_speed_board(frame: Transform3D, kmh: int) -> void:
+	var kit := MeshKit.new()
+	kit.of("galvanised").tube([Vector3(SIGN_X, BASE_Y, 0), Vector3(SIGN_X, 2.5, 0)], 0.045, 9, LineParts.ZINC)
+	var face := Transform3D(Basis.IDENTITY, Vector3(SIGN_X, 2.12, 0.06))
+	var p := kit.of("paint")
+	p.disc(face, 0.42, RED, 32)
+	p.disc(face.translated_local(Vector3(0, 0, 0.008)), 0.33, WHITE, 32)
+	p.disc(Transform3D(Basis(Vector3.UP, PI), Vector3(SIGN_X, 2.12, 0.05)), 0.42, Color(0.5, 0.5, 0.5), 32)
+	StationBuilder.words(kit.of("sign"), face.translated_local(Vector3(0, 0, 0.016)), "kmh%d" % kmh, Vector2(0, 0.01), 0.50 if kmh < 100 else 0.42, WHITE, BLACK)
+	_add_mesh("Speed%d" % kmh, kit.mesh(), Vector3.ZERO, DETAIL_RANGE).transform = frame
 
 
 ## A yellow line across the track where the train front must stop, and a board between
 ## the tracks just beyond it, so that the driver still sees the board when stopped.
-func _add_stop_marker(solid: MeshBatch, glow: MeshBatch, stop_m: float) -> void:
-	var frame := _route.transform_at(stop_m)
-	solid.box(frame, Vector3(-1.4, BASE_Y, -0.1), Vector3(1.4, BASE_Y + 0.16, 0.1), YELLOW)
-	var board := _route.transform_at(stop_m + 4.0)
-	solid.box(board, Vector3(MIDDLE - 0.04, BASE_Y, -0.04), Vector3(MIDDLE + 0.04, 1.5, 0.04), STEEL)
-	solid.box(board, Vector3(MIDDLE - 0.35, 1.5, -0.03), Vector3(MIDDLE + 0.35, 2.2, 0.03), BLACK, true)
-	var face := board.translated_local(Vector3(MIDDLE, 1.85, 0.04))
-	glow.quad(face * Vector3(-0.32, -0.32, 0), face * Vector3(-0.32, 0.32, 0),
-			face * Vector3(0.32, 0.32, 0), face * Vector3(0.32, -0.32, 0), YELLOW)
-	glow.text(face.translated_local(Vector3(0, 0, 0.01)), "STOP", _font, 0.21, BLACK)
+func _add_stop_marker(stop_m: float) -> void:
+	var kit := MeshKit.new()
+	var p := kit.of("paint")
+	p.bevel(Vector3(-0.27, BASE_Y, -0.12), Vector3(0.27, BASE_Y + 0.22, 0.12), 0.01, YELLOW, "y")
+	for side: float in [-1.0, 1.0]:
+		p.bevel(Vector3(side * 1.28 - 0.16, BASE_Y, -0.12), Vector3(side * 1.28 + 0.16, BASE_Y + 0.22, 0.12), 0.01, YELLOW, "y")
+	kit.at(Transform3D(Basis.IDENTITY, Vector3(MIDDLE, 0, -4.0)))
+	kit.of("galvanised").tube([Vector3(0, BASE_Y, 0), Vector3(0, 1.6, 0)], 0.035, 8, LineParts.ZINC)
+	kit.of("paint").bevel(Vector3(-0.36, 1.49, -0.025), Vector3(0.36, 2.21, 0.025), 0.01, BLACK)
+	var face := Transform3D(Basis.IDENTITY, Vector3(0, 1.85, 0.028))
+	var b := kit.of("sign")
+	StationBuilder.plate(b, face, Vector2.ZERO, Vector2(0.66, 0.66), YELLOW)
+	StationBuilder.words(b, face.translated_local(Vector3(0, 0, 0.005)), "stop", Vector2(0, 0.10), 0.27, YELLOW, BLACK, 0.58)
+	StationBuilder.plate(b, face.translated_local(Vector3(0, 0, 0.005)), Vector2(0, -0.18), Vector2(0.56, 0.07), BLACK)
+	_add_mesh("Stop%d" % roundi(stop_m), kit.mesh(), Vector3.ZERO, DETAIL_RANGE).transform = _route.transform_at(stop_m)
 
 
-## A round plate facing +Z, towards an arriving driver.
-func _disc(batch: MeshBatch, frame: Transform3D, radius: float, color: Color) -> void:
-	var rim: Array[Vector3] = []
-	for i in 12:
-		var angle := -TAU * i / 12.0
-		rim.append(frame * Vector3(cos(angle) * radius, sin(angle) * radius, 0.0))
-	for i in range(1, 10, 2):
-		batch.quad(rim[0], rim[i], rim[i + 1], rim[i + 2], color)
+# --- Nodes ---
+
+func _add_mesh(title: String, mesh: Mesh, at: Vector3, distance: float) -> MeshInstance3D:
+	var node := MeshInstance3D.new()
+	node.name = title
+	node.mesh = mesh
+	node.position = at
+	limit_range(node, distance)
+	add_child(node)
+	return node
 
 
-func _sleeper_mesh() -> Mesh:
-	var batch := MeshBatch.new(Vector3.ZERO)
-	batch.box(Transform3D.IDENTITY, Vector3(-1.2, BASE_Y, -0.13), Vector3(1.2, -0.15, 0.13), SLEEPER)
-	var mesh := ArrayMesh.new()
-	batch.add_to(mesh, _paint)
-	return mesh
-
-
-func _add_sleepers(mesh: Mesh, origin: Vector3, from_m: float, to_m: float) -> void:
-	var count := roundi((to_m - from_m) / SLEEPER_EVERY_M)
-	var many := MultiMesh.new()
-	many.transform_format = MultiMesh.TRANSFORM_3D
-	many.mesh = mesh
-	many.instance_count = count * 2
-	for i in count:
-		var frame := _route.transform_at(from_m + (i + 0.5) * SLEEPER_EVERY_M)
-		frame.origin -= origin
-		many.set_instance_transform(i * 2, frame)
-		many.set_instance_transform(i * 2 + 1, frame.translated_local(Vector3(TRACK_SPACING, 0, 0)))
-	var node := MultiMeshInstance3D.new()
-	node.name = "Sleepers%d" % roundi(from_m)
-	node.multimesh = many
-	node.position = origin
-	limit_range(node, SLEEPER_RANGE)
+func _add_many(title: String, mesh: Mesh, at: Array[Transform3D], middle: Vector3, distance: float, from := 0.0) -> void:
+	var node := many(mesh, at)
+	node.name = title
+	node.position = middle
+	limit_range(node, distance, from)
+	if from > 0.0:
+		node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(node)
 
 
-## Flat land in soft patches of green, wide enough to fade into the fog.
+## Flat land in soft patches of green and a plain road, for use without the city.
 func _add_ground() -> void:
 	const CELL := 150.0
 	const MARGIN := 2000.0
@@ -400,5 +559,14 @@ func _add_ground() -> void:
 	arrays[Mesh.ARRAY_INDEX] = indices
 	var mesh := ArrayMesh.new()
 	mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays)
-	mesh.surface_set_material(0, _paint)
+	var plain := StandardMaterial3D.new()
+	plain.vertex_color_use_as_albedo = true
+	plain.vertex_color_is_srgb = true
+	plain.roughness = 1.0
+	mesh.surface_set_material(0, plain)
 	_add_mesh("Ground", mesh, corner, 0.0)
+	var kit := MeshKit.new(_route.transform_at(_route.total_length / 2.0).origin)
+	var y := 0.12 - _route.rail_height
+	kit.of("rubber").sweep(_rings(START_M, _route.total_length + AFTER_M),
+			[[Vector2(MIDDLE - 7.0, y), Vector2(MIDDLE + 7.0, y), ROAD]], START_M)
+	_add_mesh("Road", kit.mesh(), _route.transform_at(_route.total_length / 2.0).origin, 0.0)
