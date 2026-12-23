@@ -99,7 +99,10 @@ expect "permissions" "android.permission.VIBRATE" "$(sed -n "s/^uses-permission[
 if grep -q '^application-debuggable' "$WORK/badging.txt"; then die "APK is debuggable"; fi
 
 unzip -Z1 "$APK" > "$WORK/files.txt"
-grep -qx 'assets/data/route.json' "$WORK/files.txt" || die "data/route.json is missing"
+for file in data/route.json data/city.bin ui/art/controls.json; do
+	grep -qx "assets/$file" "$WORK/files.txt" || die "$file is missing"
+done
+grep -q '/CREDITS.txt$' "$WORK/files.txt" || die "the credits are missing"
 if grep -E '^assets/(tests|tools|docs|build)/|/test_[^/]*$|\.keystore$' "$WORK/files.txt"; then
 	die "files above must not be in the APK"
 fi

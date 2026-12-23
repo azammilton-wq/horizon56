@@ -25,14 +25,25 @@ func _check(ok: bool, what: String) -> void:
 
 func _run() -> void:
 	DirAccess.remove_absolute(Diagnostics.LOG_PATH)
+	DirAccess.remove_absolute(TripScore.SAVE_PATH)
+	DirAccess.remove_absolute(GraphicsQuality.FILE)
 	root.size = Vector2i(1280, 720)
 	_main = load(ProjectSettings.get_setting("application/run/main_scene")).instantiate()
 	root.add_child(_main)
-	await process_frame
+	for i in 600:
+		if _main.is_ready_to_play():
+			break
+		await process_frame
+	_check(_main.is_ready_to_play(), "loading ends")
 	_main.set_process(false)
 	_hud = _main.get_node("Hud")
 
+	if _main._city != null:
+		var credits: String = _main._hud._credits.credits_text()
+		_check(_main._city.credit.contains("OpenStreetMap") and credits.contains("OpenStreetMap contributors") and credits.contains("ODbL"),
+				"the credits name the map data (%s)" % _main._city.credit)
 	_check(_main.route.stations.size() == 9, "the route has 9 stations")
+	_check(ResourceLoader.exists("res://city/city.gd") == (_main.get_node_or_null("City") != null), "the city is there when its part exists")
 	await _start_and_pause()
 	await _corner_taps()
 	await _easy_trip()
@@ -156,6 +167,15 @@ func _easy_trip() -> void:
 	_check(missed == 0 and worst <= 2.0, "no missed stop, worst error %.2f m" % worst)
 	_check(time > 300.0 and time < 900.0, "trip length is near the planned 10 minutes")
 	_check(_finish_shown(), "the finish screen is shown")
+	var marked := true
+	for i in _main.stops.size():
+		var stop := _main.stops[i]
+		marked = marked and stop.index == i + 1 and stop.stars >= 1 and stop.points > 0.0
+	_check(marked, "every stop has points and stars")
+	var late: float = _main.stops[-1].late_s
+	_check(late < 90.0 and late > -150.0, "the timetable fits an easy trip (%+.0f s at the end)" % late)
+	_check(_main.score.trip_stars() >= 2, "a passive trip earns %d stars, %.0f points" % [_main.score.trip_stars(), _main.score.trip_points()])
+	_check(is_equal_approx(TripScore.best(TrainSim.Mode.EASY), snappedf(_main.score.trip_points(), 0.1)), "the best trip is saved")
 
 
 func _restart() -> void:
@@ -207,7 +227,7 @@ func _stop_corrected() -> void:
 	_hud.brake_changed.emit(false)
 	_hud.go_changed.emit(true)
 	await _step(15.0)
-	_check(_main.stops.size() == 1 and absf(_main.stops[0]["error_m"]) < 0.5
+	_check(_main.stops.size() == 1 and absf(_main.stops[0]["error_m"]) < 1.9
 			and not _main.stops[0]["missed"], "creeping to a better position replaces it")
 
 

@@ -32,6 +32,7 @@ func _ready() -> void:
 	_panel.visible = false
 	add_child(_panel)
 	_label = Label.new()
+	_label.add_theme_font_override("font", preload("res://ui/hud_style.gd").bold())
 	_label.add_theme_font_size_override("font_size", 18)
 	_label.add_theme_color_override("font_outline_color", Color.BLACK)
 	_label.add_theme_constant_override("outline_size", 6)
@@ -76,9 +77,11 @@ func _process(_delta: float) -> void:
 		_label_frames += 1
 		_label_seconds += frame
 		if _label_seconds >= 0.5:
-			_label.text = "%.0f FPS, %d draw calls\n%s" % [
+			_label.text = "%.0f FPS, %d draw calls, %d triangles\n%s, %s" % [
 				_label_frames / _label_seconds,
 				Performance.get_monitor(Performance.RENDER_TOTAL_DRAW_CALLS_IN_FRAME),
+				Performance.get_monitor(Performance.RENDER_TOTAL_PRIMITIVES_IN_FRAME),
+				GraphicsQuality.NAMES[GraphicsQuality.level()],
 				RenderingServer.get_video_adapter_name()]
 			_label_frames = 0
 			_label_seconds = 0.0

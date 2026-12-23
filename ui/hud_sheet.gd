@@ -1,75 +1,188 @@
 extends Control
-## Full screen sheet used for start, pause and finish.
+## The printed matter behind the buttons of every screen but driving: the
+## station board and departure list, the pause and graphics forms, the driver's
+## trip sheet and the paper under the credits.
 
 const Style := preload("res://ui/hud_style.gd")
-enum Kind { START, PAUSE, FINISH }
+const INK_MASK := preload("res://ui/art/ink.png")
 
-var kind := Kind.START
-## Area clear of cutouts, set by the Hud.
+## Same numbers as Hud.Screen.
+enum Kind { START, DRIVING, PAUSED, FINISHED, GRAPHICS, CREDITS }
+
+const STAMP_SHADER := "shader_type canvas_item;
+uniform sampler2D ink : repeat_enable;
+varying vec2 at;
+void vertex() { at = VERTEX; }
+void fragment() { COLOR.a *= texture(ink, at / 190.0).r; }"
+
+var screen: Kind = Kind.START
+## Set by the Hud: area clear of cutouts, and where the board and papers are.
 var safe := Rect2()
+var board := Rect2()
+var paper := Rect2()
+var side := Rect2()
 var stops: Array = []
-var tolerance := 2.0
+var summary := {}
+var held_text := ""
+var mode_name := ""
+## Restart notice on the graphics form.
+var notice := ""
+
+var _stamp: Control
 
 
 func _init() -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_stamp = Control.new()
+	_stamp.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var shader := Shader.new()
+	shader.code = STAMP_SHADER
+	var ink := ShaderMaterial.new()
+	ink.shader = shader
+	ink.set_shader_parameter("ink", INK_MASK)
+	_stamp.material = ink
+	_stamp.draw.connect(_draw_stamp)
+	add_child(_stamp)
 
 
 static func stop_text(stop: Dictionary) -> String:
 	if stop.get("missed", false):
 		return "Missed"
-	var e := float(stop.get("error_m", 0.0))
-	if absf(e) < 0.005:
-		return "0.00 m"
-	return "%.2f m %s" % [absf(e), "past" if e > 0.0 else "short"]
+	var text := TripScore.error_text(float(stop.get("error_m", 0.0)))
+	return "0.0 m" if text == "on the mark" else text
 
 
 func _draw() -> void:
-	draw_rect(Rect2(Vector2.ZERO, size), Color(0.02, 0.045, 0.038, 0.95 if kind == Kind.START else 0.82))
-	var cx := safe.get_center().x
-	match kind:
-		Kind.START:
-			var y := safe.position.y + safe.size.y * 0.5 - 290
-			Style.text(self, Rect2(safe.position.x, y, safe.size.x, 100), "Metro Chalok", 84, Style.WHITE)
-			draw_rect(Rect2(cx - 90, y + 104, 180, 6), Style.GREEN.lightened(0.15))
-			Style.text(self, Rect2(safe.position.x, y + 122, safe.size.x, 40), "Dhaka MRT Line 6: Uttara North to Agargaon", 26, Style.MUTED)
-			Style.text(self, Rect2(safe.position.x, y + 176, safe.size.x, 32), "Choose how to drive", 22, Style.WHITE)
-			Style.text(self, Rect2(safe.position.x, safe.end.y - 28, safe.size.x, 26), "Map data: OpenStreetMap contributors", 16, Style.MUTED)
-		Kind.PAUSE:
-			Style.text(self, Rect2(safe.position.x, safe.get_center().y - 190, safe.size.x, 80), "Paused", 60, Style.WHITE)
-		Kind.FINISH:
-			_draw_finish(cx)
+	_stamp.visible = screen == Kind.FINISHED and not summary.is_empty()
+	match screen:
+		Kind.START: _draw_start()
+		Kind.PAUSED: _draw_pause()
+		Kind.FINISHED: _draw_trip_sheet()
+		Kind.GRAPHICS: _draw_graphics()
+		Kind.CREDITS:
+			_sheet(paper)
+			_heading(paper, "Credits and licences", 84.0)
 
 
-## The list ends above the button row, which the Hud puts at the bottom.
-func _draw_finish(cx: float) -> void:
-	var y := safe.position.y
-	Style.text(self, Rect2(safe.position.x, y, safe.size.x, 64), "Trip finished", 48, Style.WHITE)
-	var made := 0
-	var total := 0.0
-	for s: Dictionary in stops:
-		if not s.get("missed", false):
-			made += 1
-			total += absf(float(s.get("error_m", 0.0)))
-	var line := "Stops made: %d of %d" % [made, stops.size()]
-	if made > 0:
-		line += "     Average error: %.2f m" % (total / made)
-	Style.text(self, Rect2(safe.position.x, y + 62, safe.size.x, 34), line, 24, Style.MUTED)
-	var top := y + 106
-	var room := safe.end.y - 104 - 16 - top
-	var w := minf(760.0, safe.size.x)
-	var row := minf(48.0, (room - 16.0) / maxi(stops.size(), 1))
-	var box := Rect2(cx - w * 0.5, top, w, minf(room, maxf(row * stops.size() + 16.0, 120.0)))
-	draw_style_box(Style.box(Style.PANEL, Color(1, 1, 1, 0.22), 2), box)
-	if stops.is_empty():
-		Style.text(self, box, "No stops recorded", 24, Style.MUTED)
-		return
-	var fs := int(clampf(row * 0.6, 12.0, 26.0))
+func _sheet(r: Rect2) -> void:
+	draw_rect(Rect2(r.position + Vector2(5, 6), r.size), Color(0, 0, 0, 0.3))
+	draw_rect(r, Style.PAPER)
+
+
+func _heading(r: Rect2, title: String, height: float, note := "") -> void:
+	var w := Style.width_of(title, 32, Style.heavy())
+	Style.text(self, Rect2(r.position.x + 24, r.position.y, r.size.x - 48, height), title, 32, Style.INK, HORIZONTAL_ALIGNMENT_LEFT, Style.heavy())
+	Style.text(self, Rect2(r.position.x + 48 + w, r.position.y, r.size.x - 72 - w, height), note, 22, Style.INK_SOFT, HORIZONTAL_ALIGNMENT_RIGHT, Style.regular())
+	draw_rect(Rect2(r.position.x, r.position.y + height - 3, r.size.x, 3), Style.INK)
+
+
+func _draw_start() -> void:
+	# A platform name board on two hangers, like the ones in the stations.
+	var b := board
+	var plate := Rect2(b.position.x, b.position.y + 46, b.size.x, b.size.y - 46)
+	for x: float in [b.position.x + 74, b.end.x - 74]:
+		draw_rect(Rect2(x - 4, 0, 8, plate.position.y), Color("59635e"))
+		draw_rect(Rect2(x - 4, 0, 3, plate.position.y), Color("a9b3ae"))
+		draw_rect(Rect2(x - 15, plate.position.y - 8, 30, 10), Color("454e4a"))
+	draw_rect(Rect2(plate.position + Vector2(5, 6), plate.size), Color(0, 0, 0, 0.3))
+	draw_rect(plate, Color("c9d0cb"))
+	draw_rect(plate.grow(-4), Style.METRO_GREEN)
+	var foot := 40.0
+	draw_rect(Rect2(plate.position.x + 4, plate.end.y - foot, plate.size.x - 8, foot - 4), Style.STRIP)
+	Style.text(self, Rect2(plate.position.x + 24, plate.end.y - foot, plate.size.x - 48, foot - 4), "MRT Line 6", 21, Style.METRO_GREEN, HORIZONTAL_ALIGNMENT_LEFT)
+	Style.text(self, Rect2(plate.position.x + 24, plate.end.y - foot, plate.size.x - 48, foot - 4), "Uttara North %s Agargaon" % Style.ARROW, 21, Style.INK, HORIZONTAL_ALIGNMENT_RIGHT)
+	var middle := plate.position.y + (plate.size.y - foot) * 0.5
+	# Bangla letters hang from their head line, so they are placed by eye.
+	draw_string(Style.bangla(), Vector2(plate.position.x, middle + 6), "মেট্রো চালক", HORIZONTAL_ALIGNMENT_CENTER, plate.size.x, 66, Color.WHITE)
+	Style.text(self, Rect2(plate.position.x, middle + 22, plate.size.x, 40), "Metro Chalok", 42, Color.WHITE, HORIZONTAL_ALIGNMENT_CENTER, Style.heavy())
+
+	_sheet(paper)
+	Style.text(self, Rect2(paper.position.x + 24, paper.position.y, paper.size.x - 48, 44), "Departures", 24, Style.INK, HORIZONTAL_ALIGNMENT_LEFT, Style.heavy())
+	Style.text(self, Rect2(paper.position.x + 24, paper.position.y, paper.size.x - 48, 44), "08:10", 24, Style.INK, HORIZONTAL_ALIGNMENT_RIGHT)
+	draw_rect(Rect2(paper.position.x, paper.position.y + 41, paper.size.x, 3), Style.INK)
+	_sheet(side)
+
+
+func _draw_pause() -> void:
+	_sheet(paper)
+	Style.text(self, Rect2(paper.position.x + 24, paper.position.y + 10, paper.size.x - 48, 40), "Train held", 34, Style.INK, HORIZONTAL_ALIGNMENT_LEFT, Style.heavy())
+	Style.text(self, Rect2(paper.position.x + 24, paper.position.y + 50, paper.size.x - 48, 30), held_text, 22, Style.INK_SOFT, HORIZONTAL_ALIGNMENT_LEFT, Style.regular())
+	draw_rect(Rect2(paper.position.x, paper.position.y + 89, paper.size.x, 3), Style.INK)
+
+
+func _draw_graphics() -> void:
+	_sheet(paper)
+	_heading(paper, "Graphics", 84.0)
+	if notice != "":
+		draw_multiline_string(Style.regular(), paper.position + Vector2(24, 124), notice, HORIZONTAL_ALIGNMENT_LEFT, paper.size.x - 48, 24, 12, Style.INK)
+
+
+const HEAD := 72.0
+const COLUMN_HEAD := 36.0
+const FOOT := 126.0
+## Right edge of each column as a share of the width. Numbers line up on the right.
+const COLUMNS := {"Due": 0.45, "Arrived": 0.60, "Stop": 0.79, "Stars": 0.97}
+
+
+func _draw_trip_sheet() -> void:
+	var p := paper
+	_sheet(p)
+	_sheet(side)
+	_heading(p, "Driver's trip sheet", HEAD, mode_name)
+	var x := p.position.x + 24.0
+	var y := p.position.y + HEAD
+	Style.text(self, Rect2(x, y, 200, COLUMN_HEAD), "Station", 19, Style.INK_SOFT, HORIZONTAL_ALIGNMENT_LEFT, Style.regular())
+	for title: String in COLUMNS:
+		var right := p.position.x + p.size.x * float(COLUMNS[title])
+		Style.text(self, Rect2(right - 150, y, 150, COLUMN_HEAD), title, 19, Style.INK_SOFT, HORIZONTAL_ALIGNMENT_RIGHT, Style.regular())
+	y += COLUMN_HEAD
+	Style.across(self, p.position.x, p.end.x, y, Style.RULE, 2.0)
+	var rows := maxi(stops.size(), 8)
+	var h := (p.size.y - HEAD - COLUMN_HEAD - FOOT) / rows
+	for i in rows:
+		Style.across(self, p.position.x, p.end.x, y + (i + 1) * h, Style.INK if i == rows - 1 else Style.RULE, 3.0 if i == rows - 1 else 1.5)
 	for i in stops.size():
-		var s: Dictionary = stops[i]
-		var ry := top + 8 + row * i
-		if i % 2 == 1:
-			draw_rect(Rect2(box.position.x + 4, ry, w - 8, row), Color(1, 1, 1, 0.05))
-		var c := Style.RED if s.get("missed", false) else (Style.MINT if absf(float(s.get("error_m", 0.0))) <= tolerance else Style.AMBER)
-		Style.text(self, Rect2(box.position.x + 28, ry, w * 0.55, row), str(s.get("name", "")), fs, Style.WHITE, HORIZONTAL_ALIGNMENT_LEFT)
-		Style.text(self, Rect2(box.position.x + w * 0.6, ry, w * 0.4 - 28, row), stop_text(s), fs, c, HORIZONTAL_ALIGNMENT_RIGHT)
+		_draw_stop(stops[i], y + i * h, h)
+	for i in stops.size():
+		for n in 5:
+			Style.star(self, Vector2(p.position.x + p.size.x * float(COLUMNS["Stars"]) - 10 - (4 - n) * 24, y + (i + 0.5) * h), 10,
+					n < int(stops[i].get("stars", 0)), Style.INK)
+	if summary.is_empty():
+		return
+	var foot := p.end.y - FOOT
+	Style.text(self, Rect2(x, foot + 14, 330, 56), "%d of 100" % roundi(summary.points), 46, Style.INK, HORIZONTAL_ALIGNMENT_LEFT, Style.heavy())
+	var best := "Your best trip so far" if summary.new_best else "Best %d of 100" % roundi(summary.best) if summary.best >= 0.0 else ""
+	Style.text(self, Rect2(x, foot + 74, 330, 34), best, 22, Style.INK_SOFT, HORIZONTAL_ALIGNMENT_LEFT, Style.regular())
+	for i in 5:
+		Style.star(self, Vector2(x + 285 + i * 42, foot + 44), 18, i < int(summary.stars), Style.INK)
+	_stamp.position = Vector2(p.position.x + p.size.x * 0.80, foot + 50)
+	_stamp.rotation = deg_to_rad(-6.0)
+	_stamp.queue_redraw()
+
+
+func _draw_stop(stop: Dictionary, y: float, h: float) -> void:
+	var p := paper
+	var missed: bool = stop.get("missed", false)
+	var size_ := 24
+	Style.text(self, Rect2(p.position.x + 24, y, p.size.x * 0.3, h), str(stop.get("name", "")), size_, Style.INK, HORIZONTAL_ALIGNMENT_LEFT)
+	var late: bool = stop.get("late", false)
+	var cells := {
+		"Due": TripScore.clock(stop.due) if stop.has("due") else "",
+		"Arrived": "" if missed or not stop.has("actual") else TripScore.clock(stop.actual),
+		"Stop": stop_text(stop),
+	}
+	for title: String in cells:
+		var right := p.position.x + p.size.x * float(COLUMNS[title])
+		var red := (title == "Stop" and missed) or (title == "Arrived" and late)
+		Style.text(self, Rect2(right - 170, y, 170, h), cells[title], size_, Style.RED if red else Style.INK, HORIZONTAL_ALIGNMENT_RIGHT, Style.bold() if red or title == "Stop" else Style.regular())
+
+
+## Rubber stamp with the verdict, in green for a pass and red for a fail.
+func _draw_stamp() -> void:
+	var words := str(summary.get("verdict", ""))
+	var ink := Style.METRO_GREEN if int(summary.get("stars", 0)) >= 3 and words != "STATION MISSED" else Style.RED
+	var w := minf(Style.width_of(words, 34, Style.heavy()) + 44.0, paper.size.x * 0.38)
+	var r := Rect2(-w * 0.5, -40, w, 80)
+	_stamp.draw_rect(r, ink, false, 5.0)
+	_stamp.draw_rect(r.grow(-8), ink, false, 1.8)
+	Style.text(_stamp, r.grow(-16), words, 34, ink, HORIZONTAL_ALIGNMENT_CENTER, Style.heavy())

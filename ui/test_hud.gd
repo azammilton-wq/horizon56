@@ -79,6 +79,9 @@ func _initialize() -> void:
 	hud.mode_selected.connect(func(m: int) -> void: log_.append("mode %d" % m))
 	await process_frame
 	await process_frame
+	# The headless window takes its own size in the first frame.
+	root.size = Vector2i(1280, 720)
+	await process_frame
 	check(took().is_empty(), "nothing is sent before the first touch")
 
 	test_start()
@@ -88,6 +91,9 @@ func _initialize() -> void:
 	await test_paused_tree()
 	test_update()
 	test_formats()
+	test_graphics()
+	await process_frame
+	await test_credits()
 	await test_layouts()
 	print("%d failed" % failed)
 	quit(1 if failed > 0 else 0)
@@ -299,23 +305,37 @@ func test_update() -> void:
 	hud.set_mode(1)
 	hud.show_paused(false)
 	hud.update_from(sim, route)
-	check(hud._top.station_text == route.stations[0]["name_en"] and hud._top.station_label == "At station", "station name at the start")
+	check(hud._line.station_text == route.stations[0]["name_en"] and hud._line.station_label == "At station", "station name at the start")
+	check(hud.close_button.lamp_on == sim.can_close_doors() and not hud.doors_button.lamp_on, "only the close lamp can light at an open door")
+	touch(0, mid(hud.doors_button), true)
+	touch(0, mid(hud.doors_button), false)
+	check(took().is_empty(), "OPEN does nothing while the doors are open")
+	touch(0, mid(hud.close_button), true)
+	touch(0, mid(hud.close_button), false)
+	check(took() == ["doors"], "CLOSE works while the doors are open")
+	for i in 400:
+		if sim.can_close_doors():
+			break
+		sim.step(1.0 / 30.0)
 	sim.press_doors()
-	for i in 200:
+	for i in 100:
 		sim.step(1.0 / 30.0)
 	hud.update_from(sim, route)
-	check(hud._top.station_text == route.stations[1]["name_en"], "next station after the doors close")
+	check(hud._line.station_text == route.stations[1]["name_en"], "next station after the doors close")
+	touch(0, mid(hud.close_button), true)
+	touch(0, mid(hud.close_button), false)
+	check(took().is_empty(), "CLOSE does nothing while the doors are shut")
 	hud.notch_selected.connect(sim.set_notch)
 	hud.lever.nudge(1)
 	hud.lever.nudge(1)
 	sim.step(0.1)
 	hud.update_from(sim, route)
-	check(hud.lever.notch == 2 and hud._top.drive_text == "Power 2", "lever and train agree")
+	check(hud.lever.notch == 2 and sim.notch == 2, "lever and train agree")
 	for i in 90:
 		sim.step(1.0 / 30.0)
 	sim.emergency_brake()
 	hud.update_from(sim, route)
-	check(hud.lever.notch == -5, "the lever follows an emergency stop")
+	check(hud.lever.notch == -5 and hud._desk.lit[3], "the lever and the lamp follow an emergency stop")
 	for i in 5:
 		hud.lever.nudge(1)
 	hud.update_from(sim, route)
@@ -327,7 +347,12 @@ func test_update() -> void:
 	sim.position_m = route.stations[1]["stop_m"] - 12.34
 	sim.speed = 200.0 / 3.6
 	hud.update_from(sim, route)
-	check(hud._scale.visible and hud._top.over and hud._top.distance_text == "12.34 m", "stop scale and overspeed colour")
+	check(hud._ruler.visible and hud._gauge.over and hud._line.distance_text == "12.3 m", "stopping ruler and overspeed")
+	sim.position_m = route.stations[1]["stop_m"] - 21.0
+	hud.update_from(sim, route)
+	check(not hud._ruler.visible, "the ruler only shows in the last 20 m")
+	var from: float = route.stations[2]["stop_m"]
+	check(is_equal_approx(hud._place_on_line((from + route.stations[3]["stop_m"]) * 0.5, route), 2.5), "the train is drawn between two stations")
 	hud.notch_selected.disconnect(sim.set_notch)
 	took()
 
@@ -335,17 +360,59 @@ func test_update() -> void:
 func test_formats() -> void:
 	check(Hud.format_distance(1234.0) == "1.23 km", "distance in km")
 	check(Hud.format_distance(345.4) == "345 m", "distance in m")
-	check(Hud.format_distance(19.994) == "19.99 m", "distance in cm")
-	check(Hud.format_distance(-0.42) == "0.42 m past", "distance past the mark")
-	check(Hud.format_distance(-0.001) == "0.00 m", "no minus zero")
-	check(Hud.format_clock(605.9) == "10:05", "clock")
+	check(Hud.format_distance(4.94) == "4.9 m", "distance in tenths near the stop")
+	check(Hud.format_distance(-0.42) == "0.4 m past", "distance past the mark")
+	check(Hud.format_distance(-0.001) == "0.0 m", "no minus zero")
 	hud.show_message("Hello", 0.5)
 	check(hud._message.visible, "message shows")
 
 
+func test_graphics() -> void:
+	hud.graphics_selected.connect(func(level: int) -> void: log_.append("graphics %d" % level))
+	hud.show_start()
+	hud.show_level(GraphicsQuality.Level.LOW)
+	touch(0, mid(hud.graphics_button), true)
+	touch(0, mid(hud.graphics_button), false)
+	check(hud.screen == Hud.Screen.GRAPHICS and hud.level_buttons[0].selected, "the graphics form marks the level in use")
+	touch(0, mid(hud.level_buttons[2]), true)
+	touch(0, mid(hud.level_buttons[2]), false)
+	check(took() == ["graphics 2"], "High is used at once")
+	touch(0, mid(hud.level_buttons[3]), true)
+	touch(0, mid(hud.level_buttons[3]), false)
+	check(took().is_empty() and hud._sheet.notice.contains("strong phone") and hud._sheet.notice.contains("clear its data"), "Ultra first shows its notice")
+	touch(0, mid(hud.back_button), true)
+	touch(0, mid(hud.back_button), false)
+	check(took().is_empty() and hud.level_buttons[3].visible, "Back leaves the notice without choosing Ultra")
+	hud._on_level(3)
+	touch(0, mid(hud.confirm_button), true)
+	touch(0, mid(hud.confirm_button), false)
+	check(took() == ["graphics 3"], "Ultra is chosen after the notice")
+	hud.go_back()
+	hud.go_back()
+	check(hud.screen == Hud.Screen.START and not hud.go_back(), "the phone's back button closes the notice, then the form")
+
+
+func test_credits() -> void:
+	touch(0, mid(hud.credits_button), true)
+	touch(0, mid(hud.credits_button), false)
+	check(hud.screen == Hud.Screen.CREDITS, "credits open from the start screen")
+	var text := hud._credits.credits_text()
+	for words: String in ["OpenStreetMap contributors", "Open Database License", "Overpass Project Authors", "SIL OPEN FONT LICENSE", "Godot Engine contributors", "FreeType", "zlib"]:
+		check(text.contains(words), "credits name " + words)
+	await process_frame
+	await process_frame
+	var p := mid(hud._credits)
+	touch(0, p, true)
+	drag(0, p + Vector2(0, -200))
+	touch(0, p + Vector2(0, -200), false)
+	check(hud._credits.scroll > 150.0, "a finger scrolls the credits")
+	hud.go_back()
+	check(hud.screen == Hud.Screen.START, "back from the credits")
+
+
 func test_layouts() -> void:
 	hud.menu_pressed.connect(func() -> void: log_.append("menu"))
-	for shape: Vector2i in [Vector2i(1280, 720), Vector2i(1600, 720), Vector2i(1280, 800)]:
+	for shape: Vector2i in [Vector2i(1280, 720), Vector2i(1600, 720), Vector2i(1440, 720), Vector2i(1280, 800)]:
 		root.size = shape
 		await process_frame
 		for inset: Vector4 in [Vector4.ZERO, Vector4(80, 0, 0, 20), Vector4(0, 30, 80, 20), Vector4(60, 0, 60, 0)]:
@@ -362,6 +429,12 @@ func test_layouts() -> void:
 			_inspect("pause", safe, problems)
 			hud.show_finished([])
 			_inspect("finish", safe, problems)
+			hud._open(Hud.Screen.GRAPHICS)
+			_inspect("graphics", safe, problems)
+			hud._on_level(3)
+			_inspect("notice", safe, problems)
+			hud._show(Hud.Screen.CREDITS)
+			_inspect("credits", safe, problems)
 			check(problems.is_empty(), "layout %dx%d insets %s %s" % [shape.x, shape.y, inset, " ".join(problems)])
 
 
@@ -378,14 +451,17 @@ func _inspect(name_: String, safe: Rect2, problems: Array[String]) -> void:
 	if hud.lever.is_visible_in_tree():
 		rects.append(hud.lever.get_global_rect())
 		names.append("lever")
-	if hud._top.is_visible_in_tree():
-		for r in hud._top.panels():
-			rects.append(Rect2(hud._top.global_position + r.position, r.size))
-			names.append("top panel")
-			if r.size.x < 120:
-				problems.append("%s: top panel too narrow" % name_)
-		rects.append(hud._scale.get_global_rect())
-		names.append("stop scale")
+	if hud._drive.is_visible_in_tree():
+		rects.append(hud._gauge.get_global_rect().grow(-4.0))
+		names.append("speedometer")
+		rects.append(hud._ruler.get_global_rect())
+		names.append("ruler")
+		if hud._desk.card_shown:
+			rects.append(Rect2(hud._desk.card, Vector2(196, 158)))
+			names.append("duty card")
+		var clear := (hud._desk.top - hud._line.get_global_rect().end.y) / 720.0
+		if safe.position.y == 0.0 and safe.end.y >= hud._line.size.y and safe.size.y == root.size.y and clear < 0.65:
+			problems.append("%s: only %.2f of the height is clear" % [name_, clear])
 	for i in rects.size():
 		if not safe.encloses(rects[i]):
 			problems.append("%s: %s outside the safe area" % [name_, names[i]])

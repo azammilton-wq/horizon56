@@ -1,0 +1,5 @@
+Overpass typeface
+Copyright 2021 The Overpass Project Authors (https://github.com/RedHatOfficial/Overpass)
+SIL Open Font License 1.1
+
+The desk, its controls and the paper forms were drawn for this game.

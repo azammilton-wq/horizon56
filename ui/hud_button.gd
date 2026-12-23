@@ -1,28 +1,53 @@
 extends Control
-## A touch button that can be held by any finger. The Hud routes touches to it.
+## A touch control that can be held by any finger. The Hud routes touches to it.
+## It is drawn as a real control on the desk, or as a printed row on paper.
 
 signal hold_changed(down: bool)
 signal fired()
+## Let go before hold_time was over.
+signal too_short()
 
 const Style := preload("res://ui/hud_style.gd")
 
 enum Fire { ON_PRESS, ON_RELEASE }
-enum Icon { NONE, GO, BRAKE, DOORS, HORN, EMERGENCY, CAMERA, PAUSE }
+## DESK: a drawn control. ROW: a ruled line of a printed form. SOLID: the main
+## action of a form, in solid ink. MARK: drawn by something else.
+enum Look { DESK, ROW, SOLID, MARK }
 
 ## How far a finger may drift outside before the button lets go.
 const SLOP := 18.0
 
 var label := "": set = _set_label
-var detail := "": set = _set_detail
-var icon := Icon.NONE
-var fill := Style.PANEL: set = _set_fill
-var border := Color(1, 1, 1, 0.28): set = _set_border
-var ink := Style.WHITE
-var font_size := 24
+var look := Look.DESK
 var fire := Fire.ON_PRESS
 ## Seconds the button must be held before it fires. 0 fires at once.
 var hold_time := 0.0
+
+# Look.DESK
+## Name of the picture without "_up" or "_down".
+var art := ""
+## Where the middle of the control sits in this rectangle, 0 to 1.
+var art_at := Vector2(0.5, 0.5)
+var art_scale := 1.0
+## Letters on the moving cap, and how far the cap rises over the desk.
+var cap_text := ""
+var cap_size := 26
+var cap_ink := Color.WHITE
+var cap_rise := Vector2(13.0, 6.0)  # up, down
+## Engraved plate below the control.
+var plate_text := "": set = _set_plate_text
+var plate_fill := Style.ENGRAVED
+var plate_ink := Style.INK
+## Pilot lamp above the control.
+var has_lamp := false
+var lamp_on := false: set = _set_lamp_on
+
+# Look.ROW and Look.SOLID
+var note := "": set = _set_note
 var selected := false: set = _set_selected
+## One of several to choose from, so there is room for the pointer.
+var can_select := false
+var font_size := 30
 
 var _inside := {}
 var _held := 0.0
@@ -94,6 +119,8 @@ func _enter(id: int) -> void:
 func _leave(id: int) -> void:
 	_inside.erase(id)
 	if not is_held():
+		if hold_time > 0.0 and not _done:
+			too_short.emit()
 		_released()
 
 
@@ -110,98 +137,86 @@ func _process(delta: float) -> void:
 	if _held >= hold_time and not _done:
 		_done = true
 		set_process(false)
+		Input.vibrate_handheld(40)
 		fired.emit()
 
 
 func _set_label(v: String) -> void:
-	if v != label:
-		label = v
-		queue_redraw()
+	label = v
+	queue_redraw()
 
 
-func _set_detail(v: String) -> void:
-	if v != detail:
-		detail = v
-		queue_redraw()
+func _set_plate_text(v: String) -> void:
+	plate_text = v
+	queue_redraw()
 
 
-func _set_fill(v: Color) -> void:
-	if v != fill:
-		fill = v
-		queue_redraw()
-
-
-func _set_border(v: Color) -> void:
-	if v != border:
-		border = v
+func _set_note(v: String) -> void:
+	if v != note:
+		note = v
 		queue_redraw()
 
 
 func _set_selected(v: bool) -> void:
-	if v != selected:
-		selected = v
+	selected = v
+	queue_redraw()
+
+
+func _set_lamp_on(v: bool) -> void:
+	if v != lamp_on:
+		lamp_on = v
 		queue_redraw()
 
 
 func _draw() -> void:
-	var r := Rect2(Vector2.ZERO, size)
-	var c := fill
-	var edge := border
-	var edge_width := 2
-	if selected:
-		edge = Style.MINT
-		edge_width = 4
+	match look:
+		Look.DESK: _draw_desk()
+		Look.ROW: _draw_row()
+		Look.SOLID: _draw_solid()
+
+
+func _draw_desk() -> void:
+	var down := is_held()
+	# A mushroom that needs holding sinks as the time runs, then stays down.
+	var at := size * art_at
+	Style.art(self, art + ("_down" if down else "_up"), at, art_scale)
+	if cap_text != "":
+		var rise := (cap_rise.y if down else cap_rise.x) * art_scale
+		var r := Rect2(0, at.y - rise - 30, size.x, 60)
+		var ink := cap_ink
+		Style.text(self, Rect2(r.position + Vector2(0, 1.5), r.size), cap_text, cap_size, Color(0, 0, 0, 0.35) if ink.v > 0.5 else Color(1, 1, 1, 0.35), HORIZONTAL_ALIGNMENT_CENTER, Style.heavy())
+		Style.text(self, r, cap_text, cap_size, ink, HORIZONTAL_ALIGNMENT_CENTER, Style.heavy())
+	if has_lamp:
+		Style.art(self, "lamp_on" if lamp_on else "lamp_off", Vector2(at.x, at.y - 60.0))
+	if plate_text != "":
+		Style.plate(self, Vector2(at.x, size.y - 12.0), plate_text, 17, plate_fill, plate_ink)
+	if hold_time > 0.0 and _held > 0.0:
+		# The hold time fills a line along the plate.
+		var w := size.x - 20.0
+		draw_rect(Rect2(10, size.y - 1, w, 5), Style.DESK_DARK)
+		draw_rect(Rect2(10, size.y - 1, w * clampf(_held / hold_time, 0.0, 1.0), 5), Style.YELLOW)
+
+
+func _draw_row() -> void:
+	var ink := Style.INK
 	if is_held():
-		c = fill.lightened(0.22)
-		c.a = maxf(fill.a, 0.9)
-		edge = Style.WHITE
-		edge_width = 4
-	draw_style_box(Style.box(c, edge, edge_width), r)
-	if hold_time > 0.0 and is_held():
-		var part := clampf(_held / hold_time, 0.0, 1.0)
-		draw_style_box(Style.box(Style.WHITE, Color.TRANSPARENT, 0, 5),
-				Rect2(14, size.y - 18, (size.x - 28) * part, 9))
-	if icon == Icon.PAUSE:
-		_draw_icon(size * 0.5, 22.0)
+		draw_rect(Rect2(Vector2.ZERO, size), Color(Style.METRO_GREEN, 0.16))
+	if selected:
+		var c := Vector2(28, size.y * 0.5)
+		draw_colored_polygon(PackedVector2Array([c + Vector2(-9, -13), c + Vector2(12, 0), c + Vector2(-9, 13)]), Style.METRO_GREEN)
+	Style.across(self, 0, size.x, size.y - 1, Style.RULE, 2.0)
+	var x := 56.0 if can_select else 24.0
+	if note == "":
+		Style.text(self, Rect2(x, 0, size.x - x - 16, size.y), label, font_size, ink, HORIZONTAL_ALIGNMENT_LEFT)
 		return
-	if icon != Icon.NONE:
-		var icon_half := 20.0 if detail.is_empty() else 17.0
-		var line := font_size * 1.25
-		var total := icon_half * 2.0 + 6.0 + line + (0.0 if detail.is_empty() else 22.0)
-		var y := (size.y - total) * 0.5
-		_draw_icon(Vector2(size.x * 0.5, y + icon_half), icon_half)
-		y += icon_half * 2.0 + 6.0
-		Style.text(self, Rect2(8, y, size.x - 16, line), label, font_size, ink)
-		if not detail.is_empty():
-			Style.text(self, Rect2(8, y + line - 2.0, size.x - 16, 22), detail, 18, Style.WHITE)
-	elif detail.is_empty():
-		Style.text(self, r.grow(-10), label, font_size, ink)
-	else:
-		Style.text(self, Rect2(16, size.y * 0.5 - font_size * 1.35, size.x - 32, font_size * 1.4), label, font_size, ink)
-		Style.text(self, Rect2(16, size.y * 0.5 + 8, size.x - 32, 30), detail, 20, Style.MUTED)
+	Style.text(self, Rect2(x, size.y * 0.5 - 38, size.x - x - 16, 40), label, font_size, ink, HORIZONTAL_ALIGNMENT_LEFT)
+	Style.text(self, Rect2(x, size.y * 0.5 + 6, size.x - x - 16, 26), note, 20, Style.INK_SOFT, HORIZONTAL_ALIGNMENT_LEFT, Style.regular())
 
 
-func _draw_icon(c: Vector2, s: float) -> void:
-	match icon:
-		Icon.GO:
-			draw_colored_polygon([c + Vector2(0, -s), c + Vector2(s * 1.15, s * 0.8), c + Vector2(-s * 1.15, s * 0.8)], ink)
-		Icon.BRAKE:
-			draw_rect(Rect2(c - Vector2(s, s) * 0.85, Vector2(s, s) * 1.7), ink)
-		Icon.PAUSE:
-			draw_rect(Rect2(c + Vector2(-s * 0.75, -s), Vector2(s * 0.5, s * 2)), ink)
-			draw_rect(Rect2(c + Vector2(s * 0.25, -s), Vector2(s * 0.5, s * 2)), ink)
-		Icon.DOORS:
-			draw_rect(Rect2(c.x - s * 1.1, c.y - s, s * 0.9, s * 1.9), ink, false, 3.0)
-			draw_rect(Rect2(c.x + s * 0.2, c.y - s, s * 0.9, s * 1.9), ink, false, 3.0)
-		Icon.HORN:
-			draw_colored_polygon([c + Vector2(-s, -s * 0.35), c + Vector2(-s * 0.3, -s * 0.35), c + Vector2(s * 0.5, -s),
-					c + Vector2(s * 0.5, s), c + Vector2(-s * 0.3, s * 0.35), c + Vector2(-s, s * 0.35)], ink)
-			draw_arc(c + Vector2(s * 0.5, 0), s * 0.7, -0.9, 0.9, 10, ink, 3.0)
-		Icon.EMERGENCY:
-			draw_arc(c, s, 0, TAU, 28, ink, 3.0)
-			draw_line(c + Vector2(0, -s * 0.55), c + Vector2(0, s * 0.15), ink, 5.0)
-			draw_circle(c + Vector2(0, s * 0.55), 3.0, ink)
-		Icon.CAMERA:
-			draw_rect(Rect2(c.x - s * 1.2, c.y - s * 0.65, s * 2.4, s * 1.5), ink, false, 3.0)
-			draw_rect(Rect2(c.x - s * 0.45, c.y - s, s * 0.9, s * 0.35), ink)
-			draw_arc(c + Vector2(0, s * 0.1), s * 0.42, 0, TAU, 20, ink, 3.0)
+func _draw_solid() -> void:
+	draw_rect(Rect2(Vector2.ZERO, size), Style.METRO_GREEN.darkened(0.25) if is_held() else Style.METRO_GREEN)
+	Style.text(self, Rect2(24, 0, size.x - 48, size.y), label, font_size, Color.WHITE, HORIZONTAL_ALIGNMENT_LEFT, Style.heavy())
+	# The arrow of a platform sign points the way on.
+	var c := Vector2(size.x - 42, size.y * 0.5)
+	draw_line(c - Vector2(18, 0), c + Vector2(12, 0), Color.WHITE, 5.0)
+	draw_polyline([c + Vector2(0, -13), c + Vector2(13, 0), c + Vector2(0, 13)], Color.WHITE, 5.0)

@@ -59,13 +59,15 @@ static func apply(level_now: int, env: Environment, sun: DirectionalLight3D, cam
 	env.ssao_enabled = level_now >= Level.HIGH
 	env.ssao_radius = 1.2
 	env.ssao_intensity = 1.6
-	# Without bounced light, covered areas need more fill or roofs turn black.
-	env.ambient_light_energy = 1.0 if ultra else 1.6
+	# Covered areas need fill. ULTRA takes it from the sky and bounced light,
+	# the other levels from a flat colour that shadows make look darker on HIGH.
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY if ultra else Environment.AMBIENT_SOURCE_COLOR
+	env.ambient_light_energy = [0.55, 0.6, 0.8, 1.0][level_now]
 	env.tonemap_agx_contrast = 1.35
 
 	sun.shadow_enabled = level_now >= Level.HIGH
 	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS if ultra else DirectionalLight3D.SHADOW_ORTHOGONAL
-	sun.directional_shadow_max_distance = 220.0 if ultra else 60.0
+	sun.directional_shadow_max_distance = 110.0 if ultra else 60.0
 	sun.directional_shadow_blend_splits = ultra
 	sun.light_angular_distance = 0.5 if ultra else 0.0
 
@@ -82,6 +84,7 @@ static func apply(level_now: int, env: Environment, sun: DirectionalLight3D, cam
 	env.glow_blend_mode = Environment.GLOW_BLEND_MODE_SOFTLIGHT
 	env.sdfgi_use_occlusion = true
 	env.sdfgi_bounce_feedback = 0.5
+	env.sdfgi_energy = 1.5
 	env.sdfgi_cascades = 4
 	env.sdfgi_min_cell_size = 0.2
 	env.ssr_max_steps = 64

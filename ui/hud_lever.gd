@@ -1,10 +1,13 @@
 extends Control
-## Power and brake lever with notches. A thumb can start anywhere on it: the
-## handle moves by as much as the thumb moves, so there is no need to look.
+## Master controller: a handle in a slotted gate with engraved notches.
+## A thumb can start anywhere on it: the handle moves with the thumb from where
+## it stands, so there is no need to look.
 
 signal notch_selected(n: int)
 
 const Style := preload("res://ui/hud_style.gd")
+
+const SIZE := Vector2(182, 292)
 
 const TOP_NOTCH := 4
 const EMERGENCY := -5
@@ -12,7 +15,11 @@ const EMERGENCY := -5
 const EMERGENCY_STEP := 9.6
 ## Extra travel (in notches) needed to change notch, which stops flicker.
 const STICK := 0.2
-const PAD := 44.0
+## Distance between two notches as engraved, and as the thumb moves. The thumb
+## travels further than the handle, which makes one notch easy to feel.
+const PITCH := 23.0
+const THUMB_PITCH := 34.0
+const TOP := 36.0
 
 var notch := 0
 
@@ -40,7 +47,7 @@ static func name_of(n: int) -> String:
 
 
 func step_size() -> float:
-	return (size.y - PAD * 2.0) / EMERGENCY_STEP
+	return THUMB_PITCH
 
 
 func is_held() -> bool:
@@ -123,23 +130,33 @@ func _pick(n: int) -> void:
 	notch_selected.emit(n)
 
 
+static func _ink(n: int) -> Color:
+	return Color.WHITE if n >= 0 or n == EMERGENCY else Style.YELLOW
+
+
 func _draw() -> void:
-	draw_style_box(Style.box(Style.PANEL, Style.WHITE if _dragging else Color(1, 1, 1, 0.28), 2), Rect2(Vector2.ZERO, size))
-	var step := step_size()
-	var slot_x := size.x * 0.62
-	var zero_y := PAD + step * TOP_NOTCH
-	var eb_y := PAD + step * EMERGENCY_STEP
-	draw_rect(Rect2(slot_x - 7, PAD, 14, step * TOP_NOTCH), Style.GREEN.lightened(0.12))
-	draw_rect(Rect2(slot_x - 7, zero_y, 14, step * 4.5), Style.BRAKE_FILL.lightened(0.1))
-	draw_rect(Rect2(slot_x - 7, zero_y + step * 4.5, 14, eb_y - zero_y - step * 4.5), Style.RED_FILL)
+	var slot := 114.0
+	var last := TOP + PITCH * EMERGENCY_STEP
+	var zero := TOP + PITCH * TOP_NOTCH
+	draw_rect(Rect2(3, 3, size.x, size.y), Color(0, 0, 0, 0.35))
+	draw_rect(Rect2(Vector2.ZERO, size), Style.PLATE_BLACK)
+	Style.across(self, 0, size.x, 1, Color(1, 1, 1, 0.28), 2.0)
+	Style.down(self, 1, 0, size.y, Color(1, 1, 1, 0.12), 2.0)
+	# The emergency end of the gate is painted red.
+	draw_rect(Rect2(0, last - 15, size.x, size.y - last + 15), Style.RED)
+	# Slot
+	draw_rect(Rect2(slot - 15, TOP - 12, 30, last - TOP + 24), Color(1, 1, 1, 0.20))
+	draw_rect(Rect2(slot - 14, TOP - 13, 28, last - TOP + 24), Color("060707"))
+	# Power and braking get stronger away from 0, shown by the length of the marks.
 	for n in range(EMERGENCY, TOP_NOTCH + 1):
-		var y := PAD + step * step_of(n)
-		var on := n == notch
-		var c := Style.MINT if n > 0 else (Style.WHITE if n == 0 else (Style.RED if n == EMERGENCY else Style.AMBER))
-		draw_line(Vector2(slot_x - 26, y), Vector2(slot_x + 26, y), Color(c, 0.75), 3.0)
-		Style.text(self, Rect2(6, y - 18, 48, 36), name_of(n), 30 if on else 22, c if on else Color(c, 0.85))
-	var hy := PAD + step * (step_of(notch) + _lean)
-	var face := Style.GREEN if notch > 0 else (Color("37474f") if notch == 0 else (Style.RED_FILL if notch == EMERGENCY else Style.BRAKE_FILL))
-	var handle := Rect2(slot_x - 58, hy - 36, 116, 72)
-	draw_style_box(Style.box(face.lightened(0.15) if _dragging else face, Style.WHITE, 3, 18), handle)
-	Style.text(self, handle.grow(-6), name_of(notch), 34, Style.WHITE)
+		var y := TOP + PITCH * step_of(n)
+		var ink := _ink(n)
+		draw_rect(Rect2(56, y - 1.5, 38, 3), ink)
+		draw_rect(Rect2(slot + 20, y - 1.5, 8.0 + 8.0 * absi(n) if n != EMERGENCY else 40.0, 3), ink)
+	draw_rect(Rect2(slot + 20, zero - 1.5, 40, 3), Color.WHITE)
+	for n in range(EMERGENCY, TOP_NOTCH + 1):
+		Style.text(self, Rect2(8, TOP + PITCH * step_of(n) - 12, 38, 24), name_of(n), 22, _ink(n), HORIZONTAL_ALIGNMENT_RIGHT, Style.heavy())
+	for i in 4:
+		Style.screw(self, Vector2(9 if i % 2 == 0 else size.x - 9, 9 if i < 2 else size.y - 9), i % 3 == 0)
+	var hy := TOP + PITCH * (step_of(notch) + _lean)
+	Style.art(self, "handle_down" if _dragging else "handle_up", Vector2(slot, hy + 26.0))
