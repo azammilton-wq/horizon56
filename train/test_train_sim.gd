@@ -21,6 +21,10 @@ func _init() -> void:
 	_test_easy_player_choices()
 	_test_easy_coast_from_anywhere()
 	_test_easy_creep()
+	_test_easy_passive_stop()
+	_test_easy_skilled_stop()
+	_test_easy_overrun_impossible()
+	_test_comfort()
 	_test_realistic_line()
 	_test_overspeed()
 	_test_emergency()
@@ -298,7 +302,7 @@ func _test_easy_coast_from_anywhere() -> void:
 			_run_until(sim, func() -> bool: return sim.speed == 0.0, 400.0)
 			worst = maxf(worst, absf(sim.distance_to_stop()))
 			count += 1
-	_check(worst < 0.5, "coasting from %d speeds and distances, worst stop error %.3f m" % [count, worst])
+	_check(worst < 1.8, "coasting from %d speeds and distances, worst stop error %.3f m" % [count, worst])
 
 
 func _test_easy_creep() -> void:
@@ -312,7 +316,125 @@ func _test_easy_creep() -> void:
 			return sim.speed == 0.0 and sim.distance_to_stop() < d - 0.05, 60.0)
 		_run(sim, 10.0)
 		worst = maxf(worst, absf(sim.distance_to_stop()))
-	_check(worst < 0.5, "go held from standstill just short of the marker, worst stop error %.3f m" % worst)
+	_check(worst < 1.8, "go held from standstill just short of the marker, worst stop error %.3f m" % worst)
+
+
+## The player drives normally, lets go at `coast_from` and touches nothing after that.
+func _passive_error(station: int, coast_from: float, delta := FRAME) -> float:
+	var sim := _train(EASY, station, _stop_m(station - 1))
+	sim.set_go(true)
+	_run(sim, 4.0, delta)
+	_run_until(sim, func() -> bool:
+		if sim.distance_to_stop() < coast_from:
+			sim.set_go(false)
+		return sim.speed == 0.0, 200.0, delta)
+	return -sim.distance_to_stop()
+
+
+func _test_easy_passive_stop() -> void:
+	var low := INF
+	var high := -INF
+	for station in range(1, _route.stations.size()):
+		for coast_from: float in [-10.0, 30.0, 150.0, 400.0]:  # -10: go is never let go
+			var error := _passive_error(station, coast_from)
+			low = minf(low, error)
+			high = maxf(high, error)
+	for delta in DELTAS:
+		var error := _passive_error(1, 200.0, delta)
+		low = minf(low, error)
+		high = maxf(high, error)
+	_check(low >= 1.0 and high <= 1.8, "doing nothing stops %.3f to %.3f m past the marker" % [low, high])
+
+	# The creep before the final stop.
+	var sim := _train(EASY, 1, _stop_m(1) - 300.0, 20.0)
+	_run_until(sim, func() -> bool: return sim.creeping)
+	_run(sim, 1.5)
+	_check(sim.creeping and sim.speed * 3.6 > 8.0 and sim.speed * 3.6 < 10.0 and sim.distance_to_stop() > 6.0,
+			"the help creeps at %.1f km/h, %.1f m before the marker" % [sim.speed * 3.6, sim.distance_to_stop()])
+
+
+## A player who holds the brake from a chosen distance during the creep.
+func _braked_error(brake_at: float, delta := FRAME) -> float:
+	var sim := _train(EASY, 1, _stop_m(1) - 300.0, 20.0)
+	_run_until(sim, func() -> bool:
+		if sim.distance_to_stop() <= brake_at:
+			sim.set_brake(true)
+		return sim.speed == 0.0, 200.0, delta)
+	return -sim.distance_to_stop()
+
+
+func _test_easy_skilled_stop() -> void:
+	# The brake point is what the player learns. A small delay costs little.
+	var best := INF
+	var best_at := 0.0
+	for k in range(20, 80):
+		var error := absf(_braked_error(k * 0.1))
+		if error < best:
+			best = error
+			best_at = k * 0.1
+	_check(best < 0.05, "braking %.1f m before the marker stops %.3f m from it" % [best_at, best])
+	var delay := 0.1 * TrainSim.CREEP_SPEED
+	var early := _braked_error(best_at + delay)
+	var late := _braked_error(best_at - delay)
+	_check(absf(early) <= 0.3 and absf(late) <= 0.3,
+			"a player within 0.1 s of the right moment stops within 0.3 m (%.2f, %.2f m)" % [early, late])
+	var slow := _braked_error(best_at - 3.5 * delay)
+	_check(slow < 1.2, "a player 0.35 s late still beats a passive one (%.2f m)" % slow)
+
+
+## No mix of buttons in easy mode, short of steady braking, may pass a station.
+func _test_easy_overrun_impossible() -> void:
+	var random := RandomNumberGenerator.new()
+	random.seed = 6
+	var furthest := -INF
+	var missed := {"count": 0}
+	for trip in 60:
+		var station := random.randi_range(1, _route.stations.size() - 1)
+		var sim := _train(EASY, station, _stop_m(station) - random.randf_range(3.0, 350.0))
+		sim.station_missed.connect(func(_i: int) -> void: missed.count += 1)
+		for change in 60:
+			var pick := random.randi_range(0, 3)
+			sim.set_go(pick >= 2)
+			sim.set_brake(pick == 1)
+			_run(sim, random.randf_range(0.1, 3.0))
+		sim.set_brake(false)
+		sim.set_go(true)
+		_run(sim, 90.0)
+		furthest = maxf(furthest, -sim.distance_to_stop())
+	_check(missed.count == 0 and furthest <= 1.8, "60 trips with random buttons, then go held: furthest %.2f m past the marker" % furthest)
+
+
+func _test_comfort() -> void:
+	var sim := _train(EASY, 1, _stop_m(1) - 300.0, 20.0)
+	_run_until(sim, func() -> bool: return sim.speed == 0.0)
+	var easy_jerk := sim.peak_jerk_since_departure
+	_check(sim.harshest_brake > 0.6 and sim.harshest_brake < 0.8, "help braking counts as %.2f m/s2" % sim.harshest_brake)
+
+	var held := {"jerk": 0.0}
+	sim = _train(EASY, 1, _stop_m(1) - 300.0, 20.0)
+	sim.station_stopped.connect(func(_i: int, _e: float) -> void: held.jerk = sim.peak_jerk_since_departure)
+	_run_until(sim, func() -> bool:
+		if sim.distance_to_stop() <= 6.0:
+			sim.set_brake(true)
+		return sim.speed == 0.0)
+	_near(sim.harshest_brake, TrainSim.SERVICE_RATE, 0.02, "held brake counts as full service braking")
+	_check(easy_jerk < 1.6 and sim.peak_jerk_since_departure > 3.0,
+			"a stop with the brake held to the end jerks more: %.2f against %.2f m/s3" % [sim.peak_jerk_since_departure, easy_jerk])
+
+	# Scoring reads the values when the stop is reported.
+	sim = _train(REALISTIC, 1, _stop_m(1) - 1.4, 1.0)
+	sim.station_stopped.connect(func(_i: int, _e: float) -> void: held.jerk = sim.peak_jerk_since_departure)
+	held.jerk = 0.0
+	sim.set_notch(-2)
+	_run_until(sim, func() -> bool: return sim.speed == 0.0)
+	_check(held.jerk > 1.5 and held.jerk == sim.peak_jerk_since_departure, "the final lurch is counted before station_stopped")
+
+	sim.press_doors()
+	_run(sim, 13.0)
+	sim.press_doors()
+	_run(sim, 2.6)
+	_check(sim.doors == TrainSim.Doors.CLOSED and sim.peak_jerk_since_departure == 0.0 and sim.harshest_brake == 0.0,
+			"comfort values start again when the doors have closed")
 
 
 ## Simple scripted driver: full power to just under the limit, then the brake

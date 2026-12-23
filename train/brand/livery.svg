@@ -1,0 +1,57 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="2048" height="2048" viewBox="0 0 460 460">
+  <!--
+  Livery sheet of the train. Drawn by hand for this game, 1 unit = 1 cm.
+
+  Rows 0 to 340: the front of the train unrolled, as seen from outside. The middle is x = 230.
+  A point is (230 - 100 * s, 425 - 100 * t): s is the distance round the front from its middle,
+  positive to the train's right; t is the height above the rails, following the shape.
+  The windows are holes in the model: x 110 to 164 and 170 to 350, y 109 to 219.
+  Rows 350 to 440: decals with a clear background. Emblem 5 to 105, number 125 to 185.
+  -->
+  <rect x="0" y="0" width="460" height="340" fill="#00764b"/>
+  <!-- White lower front, sweeping up to the roof stripe on the sides. -->
+  <path fill="#f2f3f1" d="M0 105 L26 106 C46 107 57 120 63 146 C70 180 78 208 110 230 C140 249 185 259 230 259
+    C275 259 320 249 350 230 C382 208 390 180 397 146 C403 120 414 107 434 106 L460 105 L460 340 L0 340 Z"/>
+  <!-- Red foot, rising towards the first door. -->
+  <path fill="#d01218" d="M0 292 L10 294 C45 306 65 323 100 327 L360 327 C395 323 415 306 450 294 L460 292 L460 340 L0 340 Z"/>
+  <path fill="#15171a" d="M196 340 L196 331 Q196 325 202 325 L258 325 Q264 325 264 331 L264 340 Z"/>
+  <!-- Window surrounds. -->
+  <path fill="#101215" d="M108 105 H166 V225 H124 Q100 225 100 201 V113 Q100 105 108 105 Z"/>
+  <path fill="#101215" d="M168 105 H352 Q360 105 360 113 V201 Q360 225 336 225 H168 Z"/>
+  <!-- Destination display surround. -->
+  <rect x="184" y="65" width="92" height="38" rx="3" fill="#101215"/>
+  <!-- Emergency door joint. -->
+  <path fill="none" stroke="#8d9290" stroke-width="0.9" d="M97 225 V316 H166 V226"/>
+  <path fill="none" stroke="#0b3d2b" stroke-width="0.9" d="M97 225 V101 H167 V108"/>
+  <rect x="164.8" y="262" width="2.4" height="10" fill="#7d8280"/>
+  <rect x="164.8" y="300" width="2.4" height="10" fill="#7d8280"/>
+  <!-- Lamp surrounds. -->
+  <g fill="#dfe1df" stroke="#a9adab" stroke-width="0.7">
+    <circle cx="113" cy="271" r="9.6"/><circle cx="141" cy="285" r="10.4"/>
+    <circle cx="319" cy="285" r="10.4"/><circle cx="347" cy="271" r="9.6"/>
+  </g>
+
+  <!-- Emblem on the front, then the same one as a decal for the sides. -->
+  <defs>
+    <g id="emblem">
+      <path fill="#ffffff" d="M3 52 C-3 47 1 36 9 30 C16 25 22 20 27 15 C36 4 47 0 58 0 C80 0 96 17 98 43 L98 60 H12 C8 60 5 56 3 52 Z"/>
+      <path fill="#cf1b22" d="M24 26 C31 12 44 5 58 5 C78 5 92 20 93 45 L85 45 C83 26 73 14 57 14 C45 14 36 19 32 27 Z"/>
+      <path fill="#0c5f43" d="M12 32 L25 30 C22 36 20 41 19 47 L8 49 C7 42 8 37 12 32 Z"/>
+      <path fill="#23302c" d="M34 36 C38 32 43 31 46 33 C44 37 39 40 33 41 Z"/>
+      <path fill="#23302c" d="M24 29 C40 27 52 29 64 33 C50 31 38 31 26 32 Z"/>
+      <path fill="#9aa5a1" d="M20 50 C36 49 50 45 62 38 C56 47 44 54 26 55 Z"/>
+      <path fill="#0c5f43" d="M6 52 C18 58 32 56 42 52 C34 58 14 61 6 52 Z"/>
+      <path fill="#cf1b22" d="M64 47 L69 38 H72 L74 47 H71 L70.5 44 L68 47 Z M76 47 L78 38 H85 L83 41 L80 47 Z"/>
+      <path fill="#23302c" d="M50 52 L95 50 V53 L48 54 Z"/>
+    </g>
+  </defs>
+  <use href="#emblem" transform="translate(214.5 235.5) scale(0.31)"/>
+  <use href="#emblem" transform="translate(7 355)"/>
+  <!-- Train number. -->
+  <g fill="none" stroke="#f4f5f3" stroke-width="4.4">
+    <ellipse cx="135" cy="369" rx="5.6" ry="9.8"/>
+    <ellipse cx="154" cy="369" rx="5.6" ry="9.8"/>
+    <path d="M177 361.5 C175 359 171 358.6 169 361.5 C167.4 364 167.2 367 167.4 372"/>
+    <circle cx="173" cy="373" r="5.6"/>
+  </g>
+</svg>

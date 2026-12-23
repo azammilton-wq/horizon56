@@ -8,16 +8,21 @@ extends RefCounted
 ##
 ## Easy mode, how the buttons and the braking help work together:
 ## - Hold go: full power, eased off so the speed limit is never passed.
-## - Release: coast. The help starts a gentle stop (0.70 m/s2) at the right
-##   place, so a player who does nothing stops at the marker. A coasting train
-##   is also kept rolling at 11 km/h, so it cannot die out on the line.
+## - Release: coast. The help slows the train gently (0.70 m/s2) to a creep of
+##   9 km/h, reached 14 m before the marker. A coasting train is also kept
+##   rolling, so it cannot die out on the line.
+## - The final stop belongs to the player: braking about 4 m before the marker
+##   stops the train at it.
+## - Player does nothing: the help stops the train by itself about 1.4 m past the
+##   marker. The doors still open there, but it scores less than a good stop.
 ## - Hold brake: full service braking at any time. On release the train rolls
 ##   on and the help takes over again. Held to a standstill, it stays stopped.
-## - Holding go puts off the gentle stop, so the player can brake later.
-##   At the last point where 0.90 m/s2 still stops at the marker the help cuts
-##   the power and stops the train, even with go held.
-## - Stopped short of the marker, go creeps forward and the help stops again.
-##   Stopped at the marker, go does nothing until the doors have been used.
+## - Holding go puts off the slowing down, so the player can brake later. At the
+##   last point where 0.90 m/s2 is enough the help cuts the power and does the
+##   same as above, creep and stop included, even with go held. So go can
+##   never carry the train past a station.
+## - Stopped short of the marker, go creeps forward and the same rules apply.
+##   Stopped at or past the marker, go does nothing until the doors have been used.
 ## - Once the doors have closed, next_station moves on, the help aims at the
 ##   next station and go departs as normal.
 ##
@@ -66,11 +71,20 @@ const HELP_LATE := 0.90
 const HELP_END_RATE := 0.25
 const HELP_END_JERK := 0.4
 const HELP_AT_MARKER := 0.3
+const HELP_FINAL := 0.70
+## Where the train stops when the player does nothing, past the marker.
+const HELP_OVERRUN := 1.4
+const CREEP_SPEED := 9.0 / 3.6
+const CREEP_FROM := 14.0
+const CREEP_BRAKE := 0.5
 const LIMIT_GAIN := 0.8
 const LIMIT_MARGIN := 0.1
 const LIMIT_BRAKE := 0.6
 const ROLL_SPEED := 3.0
 const ROLL_RATE := 0.3
+## Passengers feel a change of acceleration spread over about this time. It makes
+## the lurch of a stop with the brakes still hard on countable, as in a real train.
+const FEEL_TIME := 0.25
 
 var position_m: float
 var speed := 0.0
@@ -86,8 +100,17 @@ var trip_finished := false
 ## Reason for the emergency brake now applied, empty when it is released.
 var emergency_reason := ""
 var overspeed_active := false
-## True while the easy mode help is braking for a station.
+## True while the easy mode help is slowing, creeping or stopping for a station.
 var help_active := false
+## True while the easy mode help holds the creep and waits for the player's brake.
+var creeping := false
+## Comfort since the doors last closed. Both already hold the final lurch when
+## station_stopped is sent.
+## Largest change of felt acceleration in m/s3. Normal driving gives about 1,
+## a stop with full service braking held to the end about 3.9.
+var peak_jerk_since_departure := 0.0
+## Hardest braking in m/s2, as a positive number.
+var harshest_brake := 0.0
 var mode: Mode
 
 var _route: RouteData
@@ -103,6 +126,7 @@ var _help_rate := 0.0
 var _dwell := MIN_DWELL
 var _over_time := 0.0
 var _ending := false
+var _felt := 0.0
 
 
 func _init(route: RouteData, sim_mode: Mode) -> void:
@@ -217,6 +241,7 @@ func _tick() -> void:
 		target = notch / 4.0 * SERVICE_RATE
 
 	_move(target, jerk)
+	_feel()
 	_check_overspeed()
 	_check_station()
 	_check_emergency_release()
@@ -257,12 +282,25 @@ func _move(target: float, jerk: float) -> void:
 			_stop()
 
 
+func _feel() -> void:
+	var jerk := (accel - _felt) / FEEL_TIME
+	_felt += jerk * TICK
+	peak_jerk_since_departure = maxf(peak_jerk_since_departure, absf(jerk))
+	harshest_brake = maxf(harshest_brake, -accel)
+
+
+func _reset_comfort() -> void:
+	_felt = 0.0
+	peak_jerk_since_departure = 0.0
+	harshest_brake = 0.0
+
+
 func _stop() -> void:
 	speed = 0.0
 	accel = 0.0
 	_effort = 0.0
-	_help_rate = 0.0
-	help_active = false
+	_end_help()
+	_feel()
 	if not _ending and absf(distance_to_stop()) <= tolerance():
 		station_stopped.emit(next_station, -distance_to_stop())
 
@@ -307,47 +345,70 @@ func _limit_target() -> float:
 	return LIMIT_GAIN * (allowed - LIMIT_MARGIN - speed) + _resistance(speed)
 
 
+func _end_help() -> void:
+	_help_rate = 0.0
+	help_active = false
+	creeping = false
+
+
 func _update_help(distance: float) -> void:
 	if distance < -TOLERANCE_EASY:
-		_help_rate = 0.0
-	else:
+		_end_help()
+		return
+	var to_creep := distance - CREEP_FROM
+	if speed > CREEP_SPEED and to_creep > 0.0:
+		creeping = false
 		if _go and _help_rate == HELP_GENTLE:
 			_help_rate = 0.0
 		# The player braked well below the needed speed: roll on for now.
-		if _help_rate > 0.0 and _help_stop(speed, _help_rate).x < 0.5 * distance:
+		if _help_rate > 0.0 and _slowing(speed, CREEP_SPEED, _help_rate).x < 0.5 * to_creep:
 			_help_rate = 0.0
 		if _help_rate == 0.0:
 			var rate := HELP_LATE if _go else HELP_GENTLE
-			if _predicted_stop(rate) >= distance:
+			if _predicted(CREEP_SPEED, rate) >= to_creep:
 				_help_rate = rate
-	help_active = _help_rate > 0.0
+	else:
+		_help_rate = 0.0
+		creeping = to_creep <= 0.0 and _predicted(0.0, HELP_FINAL) < distance + HELP_OVERRUN
+	help_active = _help_rate > 0.0 or to_creep <= 0.0
 
 
 func _help_target(distance: float) -> float:
-	if distance < 0.01:
+	if _help_rate > 0.0:
+		return _follow(CREEP_SPEED, _help_rate, distance - CREEP_FROM)
+	if creeping:
+		return maxf(LIMIT_GAIN * (CREEP_SPEED - speed) + _resistance(speed), -CREEP_BRAKE)
+	return _follow(0.0, HELP_FINAL, distance + HELP_OVERRUN)
+
+
+## Braking that reaches end_speed after `left` metres.
+func _follow(end_speed: float, rate: float, left: float) -> float:
+	if left < 0.01:
 		return -SERVICE_RATE
-	var plan := _help_stop(speed, _help_rate)
-	var ratio := plan.x / distance
+	var plan := _slowing(speed, end_speed, rate)
+	var ratio := plan.x / left
 	return -minf(plan.y * ratio * ratio, SERVICE_RATE)
 
 
-## The planned stop brakes at a steady rate and eases off at the end.
-## Returns x: distance needed from speed v, y: braking rate now.
-func _help_stop(v: float, rate: float) -> Vector2:
+## A plan to slow from v to end_speed: a steady rate that eases off at the end.
+## Returns x: distance needed, y: braking rate now.
+func _slowing(v: float, end_speed: float, rate: float) -> Vector2:
+	var over := maxf(v - end_speed, 0.0)
 	var ease_time := (rate - HELP_END_RATE) / HELP_END_JERK
-	var ease_speed := HELP_END_RATE * ease_time + 0.5 * HELP_END_JERK * ease_time * ease_time
+	var ease_drop := HELP_END_RATE * ease_time + 0.5 * HELP_END_JERK * ease_time * ease_time
 	var t := ease_time
-	if v < ease_speed:
-		t = (sqrt(HELP_END_RATE * HELP_END_RATE + 2.0 * HELP_END_JERK * v) - HELP_END_RATE) \
+	if over < ease_drop:
+		t = (sqrt(HELP_END_RATE * HELP_END_RATE + 2.0 * HELP_END_JERK * over) - HELP_END_RATE) \
 				/ HELP_END_JERK
-	var distance := 0.5 * HELP_END_RATE * t * t + HELP_END_JERK * t * t * t / 6.0
-	if v < ease_speed:
+	var distance := end_speed * t + 0.5 * HELP_END_RATE * t * t + HELP_END_JERK * t * t * t / 6.0
+	if over < ease_drop:
 		return Vector2(distance, HELP_END_RATE + HELP_END_JERK * t)
+	var ease_speed := end_speed + ease_drop
 	return Vector2(distance + (v * v - ease_speed * ease_speed) / (2.0 * rate), rate)
 
 
-## Distance to stop from now, with the time to cut power and build up braking.
-func _predicted_stop(rate: float) -> float:
+## Distance to reach end_speed from now, with the time to cut power and build up braking.
+func _predicted(end_speed: float, rate: float) -> float:
 	var v := speed
 	var used := 0.0
 	var brake := -minf(_effort, 0.0)
@@ -355,14 +416,14 @@ func _predicted_stop(rate: float) -> float:
 		var cut := _effort / POWER_CUT_JERK
 		used = v * cut + POWER_CUT_JERK * cut * cut * cut / 3.0
 		v += 0.5 * _effort * cut
-	var wanted := _help_stop(v, rate).y
+	var wanted := _slowing(v, end_speed, rate).y
 	if brake < wanted:
 		var build := (wanted - brake) / JERK
-		var end_speed := v - brake * build - 0.5 * JERK * build * build
-		if end_speed > 0.0:
+		var slower := v - brake * build - 0.5 * JERK * build * build
+		if slower > end_speed:
 			used += v * build - 0.5 * brake * build * build - JERK * build * build * build / 6.0
-			v = end_speed
-	return used + _help_stop(v, rate).x
+			v = slower
+	return used + _slowing(v, end_speed, rate).x
 
 
 func _show_easy_notch(target: float) -> void:
@@ -395,6 +456,7 @@ func _tick_doors() -> void:
 			if door_fraction <= 1e-6:
 				door_fraction = 0.0
 				next_station += 1
+				_reset_comfort()
 				_set_doors(Doors.CLOSED)
 
 
@@ -435,8 +497,7 @@ func _apply_emergency(reason: String) -> void:
 	_emergency = true
 	emergency_reason = reason
 	notch = -5
-	_help_rate = 0.0
-	help_active = false
+	_end_help()
 	emergency.emit(reason)
 
 

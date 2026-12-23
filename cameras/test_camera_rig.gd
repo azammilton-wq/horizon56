@@ -89,6 +89,7 @@ func _initialize() -> void:
 	rig.next_camera()
 	check(rig.current == 0, "back to the cab")
 	test_smooth()
+	test_framing()
 	print("%d failed" % failed)
 	quit(1 if failed > 0 else 0)
 
@@ -171,12 +172,21 @@ func test_smooth() -> void:
 		var last := rig.camera.global_transform
 		var last_rate := INF
 		var worst_speed := 0.0
+		var cuts := 0
+		var shown_trackside := rig._trackside
 		for i in 1500:
 			var dt := 1.0 / 60.0 if i % 3 != 0 else 1.0 / 30.0
 			sim.position_m += sim.speed * dt
 			view.update_from(sim)
 			rig.update_from(sim, route, dt)
 			var now := rig.camera.global_transform
+			if rig._trackside or shown_trackside:
+				# A fixed camera watches the train go by; only the cuts matter here.
+				cuts += int(rig._trackside != shown_trackside)
+				shown_trackside = rig._trackside
+				last = now
+				last_rate = INF
+				continue
 			var speed := last.origin.distance_to(now.origin) / dt
 			worst_speed = maxf(worst_speed, absf(speed - sim.speed) / sim.speed)
 			worst_climb = maxf(worst_climb, absf(now.origin.y - last.origin.y) / dt)
@@ -189,3 +199,53 @@ func test_smooth() -> void:
 		check(worst_speed < 0.12, "view %d moves evenly at 100 km/h (off by %.1f%%)" % [view_index, worst_speed * 100.0])
 		check(worst_climb < 3.0, "view %d rises and falls gently (%.2f m/s)" % [view_index, worst_climb])
 		check(worst_turn < 1.5, "view %d turns evenly (largest step %.2f deg/s)" % [view_index, worst_turn])
+		check(cuts == (2 if view_index == 1 else 0), "view %d cuts %d times past one station" % [view_index, cuts])
+
+
+## Where a point of the world lands on the screen: x and y from -1 to 1, y up.
+func on_screen(point: Vector3) -> Vector2:
+	var p := rig.camera.global_transform.affine_inverse() * point
+	var half := tan(deg_to_rad(rig.camera.fov) / 2.0)
+	return Vector2(p.x / -p.z / half / (16.0 / 9.0), p.y / -p.z / half) if p.z < 0.0 else Vector2(INF, INF)
+
+
+func test_framing() -> void:
+	sim.speed = 0.0
+	sim.accel = 0.0
+	rig.current = 1
+	var worst := 0.0
+	var close := INF
+	for station in route.stations:
+		for before: float in [60.0, 20.0, 0.0, -1.5]:
+			sim.position_m = station["stop_m"] - before
+			view.update_from(sim)
+			rig.update_from(sim, route, 0.1)
+			var front := route.transform_at(sim.position_m) * Vector3(0.0, 2.2, 0.0)
+			var seen := on_screen(front)
+			worst = maxf(worst, maxf(absf(seen.x), absf(seen.y)))
+			close = minf(close, rig.camera.global_position.distance_to(front))
+	check(rig._trackside and worst < 0.5, "the station camera keeps the train front near the middle (%.2f)" % worst)
+	check(close > 6.0, "the station camera keeps its distance (%.1f m)" % close)
+	var before_drag := rig.camera.global_position
+	rig.look_by(Vector2(1, 0))
+	rig.update_from(sim, route, 0.1)
+	var after := rig.camera.global_position
+	var front_m := sim.position_m
+	check(not rig._trackside and (route.transform_at(front_m).affine_inverse() * after).z < 0.0
+			and before_drag.distance_to(after) < 25.0, "a drag at a station goes on from in front of the train")
+
+	# A desk on the screen covers the bottom 35%. The rails and the mark must show above it.
+	rig.current = 0
+	settle()
+	sim.position_m = 1000.0
+	view.update_from(sim)
+	settle()
+	var desk_top := -0.3
+	var rail := on_screen(route.transform_at(1012.0).origin)
+	check(rail.y > desk_top, "the rails 12 m ahead are above the desk (%.2f)" % rail.y)
+	var far := on_screen(route.transform_at(1300.0) * Vector3(0, 2.6, 0))
+	check(far.y > 0.1 and far.y < 0.5, "the horizon is in the upper part (%.2f)" % far.y)
+	sim.position_m = route.stations[1]["stop_m"] - 8.0
+	view.update_from(sim)
+	settle()
+	check(on_screen(route.transform_at(route.stations[1]["stop_m"]).origin).y > desk_top, "the stop line is in view 8 m before it")

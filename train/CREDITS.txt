@@ -1,0 +1,13 @@
+Train model, textures, livery and code: made for this game.
+
+model/      built by tools/build_model.gd
+textures/   drawn by tools/make_textures.py
+brand/      drawn by hand as vector shapes after looking at photographs of the
+            real train. The emblem imitates the one on the real train; it is not
+            a copy of an official file. Replace the folder to change the look.
+
+Third-party items
+Hind Siliguri font (Indian Type Foundry), SIL Open Font License 1.1.
+Used to draw the lettering in textures/signs.png.
+
+Photographs were used for looking only. None are in this project.

@@ -1,0 +1,12 @@
+[gd_resource type="Resource" script_class="TrainLivery" load_steps=3 format=3]
+
+[ext_resource type="Script" path="res://train/train_livery.gd" id="1"]
+[ext_resource type="Texture2D" path="res://train/brand/livery.svg" id="2"]
+
+[resource]
+script = ExtResource("1")
+stripe = Color(0, 0.463, 0.294, 1)
+door_strip = Color(0.86, 0.1, 0.1, 1)
+skirt = Color(0.8, 0.055, 0.07, 1)
+front = Color(0.95, 0.95, 0.945, 1)
+sheet = ExtResource("2")

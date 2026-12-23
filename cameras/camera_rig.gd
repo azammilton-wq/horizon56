@@ -5,6 +5,14 @@ extends Node3D
 ## The camera position is worked out directly from the train position every
 ## frame, with nothing lagging behind it, so it cannot shake at speed. Only
 ## changes the player makes (turning, zooming) are smoothed.
+##
+## Cab: the driver's eye on the sprung car body, plus the seat movement of CabMotion.
+##
+## Outside, until the player drags or zooms: a chase view from behind that draws
+## back gently as the train speeds up, and at each station a camera beside the
+## track just past the stop mark, which watches the train come in and leave.
+## After a drag or zoom the camera circles the train where the player puts it,
+## until the view is changed.
 
 enum View { CAB, OUTSIDE, PASSENGER }
 
@@ -23,11 +31,31 @@ const SEAT_PITCH_UP := deg_to_rad(30.0)
 const ORBIT_PITCH_LOW := deg_to_rad(4.0)
 const ORBIT_PITCH_HIGH := deg_to_rad(70.0)
 
-const ZOOM_NEAR := 18.0
+const ZOOM_NEAR := 12.0
 const ZOOM_FAR := 90.0
-const ZOOM_START := 34.0
+const ZOOM_START := 30.0
 ## The outside view circles a point this far behind the train front.
 const FOCUS_BACK := 14.0
+
+## Chase view, standing and at full speed.
+const CHASE_YAW := Vector2(-58.0, -42.0)
+const CHASE_PITCH := Vector2(10.0, 8.0)
+const CHASE_ZOOM := Vector2(27.0, 36.0)
+const CHASE_SPEED := 100.0 / 3.6
+const CHASE_EASE := 0.35  # share of the difference per second
+
+## Station view: over the other track, past the stop mark.
+## Near enough that the stop board does not stand in front of the train.
+const TRACKSIDE_AHEAD := 7.0
+const TRACKSIDE_SIDE := Track.TRACK_SPACING + 1.2
+## Below the wires.
+const TRACKSIDE_HEIGHT := 3.9
+## Aims this many degrees low, because the desk covers the bottom of the screen.
+const TRACKSIDE_DOWN := 6.0
+const TRACKSIDE_FOV := 48.0
+## Shown while the train front is this far before (x) or past (y) the mark.
+const TRACKSIDE_SPAN := Vector2(70.0, 5.0)
+const CAB_MOTION_STRENGTH := 0.8
 const FOCUS_HEIGHT := 2.4
 
 ## Heights are above the rails, sides are measured from the player's track.
@@ -66,6 +94,12 @@ var _shown_pitch := 0.0
 var _shown_zoom := ZOOM_START
 var _fingers := {}
 var _mouse_down := false
+## False once the player has moved the outside camera.
+var _auto := true
+var _trackside := false
+var _rush := 0.0
+var _motion := CabMotion.new()
+var _last_m := INF
 
 
 func _init() -> void:
@@ -73,6 +107,7 @@ func _init() -> void:
 	camera.name = "Camera"
 	camera.far = FAR
 	add_child(camera)
+	_motion.strength = CAB_MOTION_STRENGTH
 	_reset_look()
 
 
@@ -90,17 +125,40 @@ func update_from(sim: TrainSim, route: RouteData, delta: float) -> void:
 	_shown_yaw = lerpf(_shown_yaw, _yaw, t)
 	_shown_pitch = lerpf(_shown_pitch, _pitch, t)
 	_shown_zoom = lerpf(_shown_zoom, _zoom, t)
+	if absf(sim.position_m - _last_m) > 20.0:  # a new trip
+		_motion.reset()
+		_rush = 0.0
+	_last_m = sim.position_m
+	_rush = lerpf(_rush, clampf(sim.speed / CHASE_SPEED, 0.0, 1.0), 1.0 - exp(-CHASE_EASE * maxf(delta, 0.0)))
+
 	if current == View.OUTSIDE:
-		camera.global_transform = _outside_transform(sim.position_m, route)
+		var stop := _station_shown(sim.position_m, route) if _auto else NAN
+		_trackside = not is_nan(stop)
+		if _trackside:
+			camera.global_transform = _trackside_transform(stop, sim.position_m, route)
+		else:
+			if _auto:
+				_yaw = deg_to_rad(lerpf(CHASE_YAW.x, CHASE_YAW.y, _rush))
+				_pitch = deg_to_rad(lerpf(CHASE_PITCH.x, CHASE_PITCH.y, _rush))
+				_zoom = lerpf(CHASE_ZOOM.x, CHASE_ZOOM.y, _rush)
+				_shown_yaw = _yaw
+				_shown_pitch = _pitch
+				_shown_zoom = _zoom
+			camera.global_transform = _outside_transform(sim.position_m, route)
+		camera.fov = TRACKSIDE_FOV if _trackside else 50.0
 	elif _view != null:
+		var look := Transform3D(Basis(Vector3.UP, _shown_yaw) * Basis(Vector3.RIGHT, _shown_pitch), Vector3.ZERO)
 		var eye := _view.cab_transform() if current == View.CAB else _view.passenger_transform()
-		var look := Basis(Vector3.UP, _shown_yaw) * Basis(Vector3.RIGHT, _shown_pitch)
-		camera.global_transform = Transform3D(eye.basis.orthonormalized() * look, eye.origin)
+		if current == View.CAB:
+			_motion.update(delta, sim.accel, sim.speed, _view.curvature())
+			look = _motion.offset * look
+		camera.global_transform = Transform3D(eye.basis.orthonormalized(), eye.origin) * look
 
 
 ## Turns the view by a drag of `by` screen units.
 func look_by(by: Vector2) -> void:
 	if current == View.OUTSIDE:
+		_take_over()
 		_yaw -= by.x * ORBIT_SPEED
 		_pitch += by.y * ORBIT_SPEED
 	else:
@@ -112,6 +170,7 @@ func look_by(by: Vector2) -> void:
 
 func zoom_by(factor: float) -> void:
 	if current == View.OUTSIDE and factor > 0.0:
+		_take_over()
 		_zoom = clampf(_zoom * factor, ZOOM_NEAR, ZOOM_FAR)
 
 
@@ -126,8 +185,11 @@ func _set_current(v: int) -> void:
 func _reset_look() -> void:
 	_fingers.clear()
 	_mouse_down = false
-	_yaw = deg_to_rad(-28.0) if current == View.OUTSIDE else 0.0
-	_pitch = deg_to_rad(12.0) if current == View.OUTSIDE else 0.0
+	_auto = true
+	_trackside = false
+	_motion.reset()
+	_yaw = deg_to_rad(CHASE_YAW.x) if current == View.OUTSIDE else 0.0
+	_pitch = deg_to_rad(CHASE_PITCH.x) if current == View.OUTSIDE else 0.0
 	_zoom = ZOOM_START
 	_shown_yaw = _yaw
 	_shown_pitch = _pitch
@@ -146,6 +208,38 @@ func _limit() -> void:
 			_pitch = clampf(_pitch, SEAT_PITCH_DOWN, SEAT_PITCH_UP)
 		_:
 			_pitch = clampf(_pitch, ORBIT_PITCH_LOW, ORBIT_PITCH_HIGH)
+
+
+## The player moves the outside camera: go on from what is on the screen.
+func _take_over() -> void:
+	if not _auto:
+		return
+	_auto = false
+	if _trackside:
+		# From here the camera looks back at the front from the right-hand side.
+		_yaw = deg_to_rad(148.0)
+		_pitch = deg_to_rad(6.0)
+		_zoom = 24.0
+		_shown_yaw = _yaw
+		_shown_pitch = _pitch
+		_shown_zoom = _zoom
+
+
+## The stop mark of the station that the trackside camera shows, or NAN.
+func _station_shown(front_m: float, route: RouteData) -> float:
+	for station in route.stations:
+		var past := front_m - float(station["stop_m"])
+		if past > -TRACKSIDE_SPAN.x and past < TRACKSIDE_SPAN.y:
+			return station["stop_m"]
+	return NAN
+
+
+func _trackside_transform(stop_m: float, front_m: float, route: RouteData) -> Transform3D:
+	var here := route.transform_at(stop_m + TRACKSIDE_AHEAD)
+	var eye := here * Vector3(TRACKSIDE_SIDE, TRACKSIDE_HEIGHT, 0.0)
+	var target := route.transform_at(front_m - 3.0) * Vector3(0.0, 2.15, 0.0)
+	var aim := Basis.looking_at(target - eye, Vector3.UP) * Basis(Vector3.RIGHT, -deg_to_rad(TRACKSIDE_DOWN))
+	return Transform3D(aim, eye)
 
 
 func _outside_transform(front_m: float, route: RouteData) -> Transform3D:

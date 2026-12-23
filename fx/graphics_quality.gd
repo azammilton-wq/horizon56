@@ -44,7 +44,12 @@ static func save_level(new_level: int) -> bool:
 ## Sets up the environment, sun and camera for a level. Safe to call again.
 static func apply(level_now: int, env: Environment, sun: DirectionalLight3D, camera: Camera3D, viewport: Viewport) -> void:
 	var ultra := level_now == Level.ULTRA and is_forward_plus()
-	env.tonemap_mode = Environment.TONE_MAPPER_AGX if level_now >= Level.MEDIUM else Environment.TONE_MAPPER_LINEAR
+	# AgX needs the wide range of Forward+. On Compatibility it turns white paint grey.
+	if ultra:
+		env.tonemap_mode = Environment.TONE_MAPPER_AGX
+	else:
+		env.tonemap_mode = Environment.TONE_MAPPER_FILMIC if level_now >= Level.MEDIUM else Environment.TONE_MAPPER_LINEAR
+	env.tonemap_white = 1.0 if level_now == Level.LOW else 4.0
 	env.adjustment_enabled = level_now >= Level.MEDIUM
 	env.adjustment_color_correction = _humid_lut() if level_now >= Level.MEDIUM else null
 	env.glow_enabled = level_now >= Level.HIGH
@@ -56,7 +61,7 @@ static func apply(level_now: int, env: Environment, sun: DirectionalLight3D, cam
 	env.ssao_intensity = 1.6
 	# Without bounced light, covered areas need more fill or roofs turn black.
 	env.ambient_light_energy = 1.0 if ultra else 1.6
-	env.tonemap_agx_contrast = 1.35 if ultra else 1.15
+	env.tonemap_agx_contrast = 1.35
 
 	sun.shadow_enabled = level_now >= Level.HIGH
 	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS if ultra else DirectionalLight3D.SHADOW_ORTHOGONAL
