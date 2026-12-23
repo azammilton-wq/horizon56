@@ -1,0 +1,14 @@
+[remap]
+
+importer="texture"
+type="CompressedTexture2D"
+
+[deps]
+
+source_file="res://data/city_signs.webp"
+
+[params]
+
+compress/mode=2
+compress/high_quality=false
+mipmaps/generate=true

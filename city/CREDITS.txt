@@ -1,0 +1,16 @@
+Metro Chalok, city/ and data/city*
+
+Map data
+  Building outlines, mapped heights, streets, water and green areas:
+  © OpenStreetMap contributors, Open Database License (ODbL) 1.0
+  https://www.openstreetmap.org/copyright
+  data/city.bin is made from this data and is available under the same licence.
+  The game must show this credit.
+
+Lettering on shop signs in data/city_signs.webp (drawn into the picture; the font files
+are not included). All from Google Fonts, SIL Open Font License 1.1:
+  Noto Sans Bengali, Noto Serif Bengali, Baloo Da 2, Galada, Atma, Mina, Tiro Bangla,
+  Anton, Oswald, Archivo Black, Lobster, Alfa Slab One
+
+Everything else (textures, models, shaders, invented shop names) was made for this game by
+tools/city/make_textures.py and city/city_kit.gd. No photographs or other models were used.
