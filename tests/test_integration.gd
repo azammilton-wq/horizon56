@@ -218,6 +218,8 @@ func _realistic_missed_station() -> void:
 	while _main.stops.is_empty() and time < 120.0:
 		await _step(DT)
 		time += DT
+		# Any touch keeps the dead man's switch quiet.
+		_hud.horn_changed.emit(false)
 	_check(_main.stops.size() == 1 and _main.stops[0]["missed"], "driving past a station lists it as missed")
 
 

@@ -17,6 +17,9 @@ static var vibration_on := true
 
 var fps := 60
 var vibration := true
+var cutscenes := true
+## The opening is shown once, at the first start of the game.
+var opening_seen := false
 ## Bus name to volume, 0 to 1.
 var volumes: Dictionary[StringName, float] = {}
 
@@ -41,6 +44,10 @@ static func load_saved(path: String = FILE) -> GameSettings:
 	var shakes: Variant = file.get_value("game", "vibration", out.vibration)
 	if shakes is bool:
 		out.vibration = shakes
+	for key: String in ["cutscenes", "opening_seen"]:
+		var on: Variant = file.get_value("game", key, out.get(key))
+		if on is bool:
+			out.set(key, on)
 	for bus in BUSES:
 		var volume: Variant = file.get_value("volume", String(bus).to_lower(), out.volumes[bus])
 		if (volume is float or volume is int) and is_finite(float(volume)):
@@ -53,6 +60,8 @@ func save(path: String = FILE) -> bool:
 	var file := ConfigFile.new()
 	file.set_value("game", "fps", fps)
 	file.set_value("game", "vibration", vibration)
+	file.set_value("game", "cutscenes", cutscenes)
+	file.set_value("game", "opening_seen", opening_seen)
 	for bus in BUSES:
 		file.set_value("volume", String(bus).to_lower(), volumes[bus])
 	var fresh := path + ".new"

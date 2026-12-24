@@ -31,6 +31,11 @@ signal weather_selected()
 ## Sent for every change on the settings form, and once more to save it.
 signal settings_changed()
 signal settings_closed()
+## Sent by Start on the sheet of a career level.
+signal level_selected(index: int)
+signal best_moment_pressed()
+## Opens and shuts the switch panel of a realistic trip.
+signal cab_pressed()
 
 const Style := preload("res://ui/hud_style.gd")
 const HudButton := preload("res://ui/hud_button.gd")
@@ -44,7 +49,7 @@ const HudMessage := preload("res://ui/hud_message.gd")
 const HudCredits := preload("res://ui/hud_credits.gd")
 const HudScale := preload("res://ui/hud_scale.gd")
 
-enum Screen { START, DRIVING, PAUSED, FINISHED, GRAPHICS, CREDITS, SETTINGS, FREE, WEATHER, ENDED }
+enum Screen { START, DRIVING, PAUSED, FINISHED, GRAPHICS, CREDITS, SETTINGS, FREE, WEATHER, ENDED, CAREER, LEVEL, RESULT, DEPOT_START, FAILED }
 
 const KMH := 3.6
 const MARGIN := 18.0
@@ -61,6 +66,7 @@ const WEATHERS := 3
 ## The time of day is set in half hours.
 const HOUR_STEP := 0.5
 const VOLUME_STEPS := 10
+const LEVELS_PER_PAGE := 8
 
 ## The easy or realistic choice, same numbers as TrainSim.Mode.
 var mode := TrainSim.Mode.EASY
@@ -74,6 +80,14 @@ var trip := TripSetup.new()
 var scored_setup := TripSetup.new()
 var free_setup := TripSetup.new()
 var settings: GameSettings: set = _set_settings
+## Set by the game. Without it the start screen has no career.
+var career: Career: set = _set_career
+## The depot can be chosen as the start of a realistic trip.
+var depot_offered := false
+## There is a recording of the trip that can be played back.
+var best_moment_offered := false
+## The trip has a switch panel.
+var cab_offered := false: set = _set_cab_offered
 
 var go_button: HudButton
 var brake_button: HudButton
@@ -108,6 +122,19 @@ var free_start_button: HudButton
 var level_buttons: Array[HudButton] = []
 var confirm_button: HudButton
 var back_button: HudButton
+var cab_button: HudButton
+var career_button: HudButton
+var page_button: HudButton
+var card_start_button: HudButton
+var card_buttons: Array[HudButton] = []
+var next_button: HudButton
+var retry_button: HudButton
+var career_back_button: HudButton
+var sheet_button: HudButton
+var best_button: HudButton
+var depot_button: HudButton
+var platform_button: HudButton
+var cutscene_button: HudButton
 
 var _root: Control
 var _drive: Control
@@ -131,6 +158,12 @@ var _doors := TrainSim.Doors.CLOSED
 ## The screens below the open form.
 var _under: Array[Screen] = []
 var _wanted_level := -1
+var _page := 0
+## The level on the open level sheet, and the one of the result sheet.
+var _card_level := 0
+var _result := {}
+var _failed_text := ""
+var _route: RouteData
 
 
 func _init() -> void:
@@ -215,6 +248,12 @@ func _build_controls() -> void:
 	camera_button = _control("View", "small")
 	camera_button.plate_text = "VIEW"
 	camera_button.fired.connect(func() -> void: camera_pressed.emit())
+	cab_button = _control("Cab", "small")
+	cab_button.plate_text = "SWITCHES"
+	cab_button.art_scale = 0.7
+	cab_button.art_at = Vector2(0.5, 0.4)
+	cab_button.visible = false
+	cab_button.fired.connect(func() -> void: cab_pressed.emit())
 	pause_button = _control("Pause", "")
 	pause_button.look = HudButton.Look.MARK
 	pause_button.fire = HudButton.Fire.ON_RELEASE
@@ -250,6 +289,7 @@ func _build_sheet() -> void:
 	realistic_button.can_select = true
 	_build_settings()
 	_build_trip_forms()
+	_build_career()
 	confirm_button = _row("Close the game", _on_confirm, true)
 	back_button = _row("Back", _on_back)
 	settings = GameSettings.new()
@@ -264,10 +304,41 @@ func _build_settings() -> void:
 		b.ruled_right = i == 0
 		fps_buttons.append(b)
 	vibration_button = _row("Vibration", _on_vibration)
+	cutscene_button = _row("Cutscenes", func() -> void:
+		settings.cutscenes = not settings.cutscenes
+		settings = settings
+		settings_changed.emit())
 	for i in GameSettings.BUSES.size():
 		var scale := _scale(["Train", "City", "Announcements", "Music"][i], VOLUME_STEPS)
 		scale.changed.connect(_on_volume.bind(i))
 		volume_scales.append(scale)
+
+
+func _build_career() -> void:
+	career_button = _row("Career", func() -> void:
+		_page = career.furthest() / LEVELS_PER_PAGE
+		_open(Screen.CAREER))
+	for i in Career.count():
+		var b := _row("%d. %s" % [i + 1, Career.LEVELS[i].title], _on_card.bind(i))
+		b.font_size = 26
+		card_buttons.append(b)
+	page_button = _row("More levels", func() -> void:
+		_page = (_page + 1) % ceili(Career.count() / float(LEVELS_PER_PAGE))
+		_refresh_screen())
+	card_start_button = _row("Start", _on_card_start, true)
+	next_button = _row("Next level", func() -> void:
+		_card_level = _result.next
+		_open(Screen.LEVEL), true)
+	retry_button = _row("Try again", _on_restart)
+	career_back_button = _row("Career", func() -> void:
+		_page = _result.level / LEVELS_PER_PAGE
+		_open(Screen.CAREER))
+	sheet_button = _row("Trip sheet", func() -> void: _open(Screen.FINISHED))
+	best_button = _row("Best moment", func() -> void: best_moment_pressed.emit())
+	depot_button = _row("Diabari depot", _on_depot.bind(true))
+	depot_button.note = "Train dark: start it up and drive out"
+	platform_button = _row("Uttara North platform", _on_depot.bind(false))
+	platform_button.note = "Train ready at the platform"
 
 
 func _build_trip_forms() -> void:
@@ -376,6 +447,7 @@ func update_from(sim: TrainSim, route: RouteData) -> void:
 
 ## Prints the stations on the line diagram and on the free drive form.
 func show_route(route: RouteData) -> void:
+	_route = route
 	_line.names.clear()
 	station_scale.marks.clear()
 	for station in route.stations:
@@ -399,6 +471,8 @@ func show_start() -> void:
 	realistic_button.note = _best_text(TrainSim.Mode.REALISTIC)
 	weather_button.note = "%s, %s" % [scored_setup.time_text(), scored_setup.weather_text().to_lower()]
 	_sheet.time_text = scored_setup.time_text()
+	if career != null:
+		career_button.note = "%d of %d stars" % [career.total_stars(), Career.count() * 3]
 	_show(Screen.START)
 
 
@@ -422,6 +496,23 @@ func show_finished(stops: Array, summary: Dictionary = {}) -> void:
 	_sheet.mode_name = "Easy" if mode == TrainSim.Mode.EASY else "Realistic"
 	_message.present("", 0.0)
 	_show(Screen.FINISHED)
+
+
+## The end of a career level. `result` holds level, stars, reached, unlocked
+## (an Array of level numbers).
+func show_result(result: Dictionary) -> void:
+	_result = result.duplicate()
+	var next: int = result.level + 1
+	_result.next = next if next < Career.count() and career.is_unlocked(next) else -1
+	_message.present("", 0.0)
+	_show(Screen.RESULT)
+
+
+## A trip that was stopped by a serious mistake, explained in plain words.
+func show_failed(text: String) -> void:
+	_failed_text = text
+	_message.present("", 0.0)
+	_show(Screen.FAILED)
 
 
 ## Marks the graphics level in use.
@@ -497,7 +588,10 @@ func _notification(what: int) -> void:
 
 
 func _show(new_screen: Screen) -> void:
-	if new_screen <= Screen.FINISHED or new_screen == Screen.ENDED:
+	# The trip sheet lies over the level result when it is opened from there.
+	var over_result: bool = new_screen == Screen.FINISHED and not _under.is_empty() and _under.back() == Screen.RESULT
+	if new_screen in [Screen.START, Screen.DRIVING, Screen.PAUSED, Screen.RESULT, Screen.FAILED, Screen.ENDED] \
+			or (new_screen == Screen.FINISHED and not over_result):
 		_under.clear()
 	if screen == Screen.SETTINGS and new_screen != Screen.SETTINGS:
 		settings_closed.emit()
@@ -522,14 +616,27 @@ func _refresh_screen() -> void:
 	weather_button.visible = start
 	settings_button.visible = start or screen == Screen.PAUSED
 	resume_button.visible = screen == Screen.PAUSED
-	restart_button.visible = screen == Screen.PAUSED or screen == Screen.FINISHED or screen == Screen.ENDED
+	var sheet_only := screen == Screen.FINISHED and not _under.is_empty()
+	restart_button.visible = screen in [Screen.PAUSED, Screen.ENDED, Screen.FAILED] or (screen == Screen.FINISHED and not sheet_only)
 	restart_button.look = HudButton.Look.ROW if screen == Screen.PAUSED else HudButton.Look.SOLID
 	restart_button.label = "Drive again" if screen == Screen.ENDED else "Start again"
-	menu_button.visible = menu_pressed.get_connections().size() > 0 and restart_button.visible
-	menu_button.label = "Start screen" if screen == Screen.ENDED else "End the drive" if free else "Change mode"
+	menu_button.visible = menu_pressed.get_connections().size() > 0 and (restart_button.visible or screen == Screen.RESULT)
+	menu_button.label = "Start screen" if screen == Screen.ENDED else "End the drive" if free else "Start screen" if trip.level >= 0 else "Change mode"
 	graphics_button.visible = screen == Screen.SETTINGS
 	credits_button.visible = screen == Screen.SETTINGS
 	vibration_button.visible = screen == Screen.SETTINGS
+	cutscene_button.visible = screen == Screen.SETTINGS
+	career_button.visible = start and career != null
+	page_button.visible = screen == Screen.CAREER
+	for i in card_buttons.size():
+		card_buttons[i].visible = screen == Screen.CAREER and i / LEVELS_PER_PAGE == _page
+	card_start_button.visible = screen == Screen.LEVEL
+	next_button.visible = screen == Screen.RESULT and _result.next >= 0
+	for b: HudButton in [retry_button, career_back_button, sheet_button]:
+		b.visible = screen == Screen.RESULT
+	best_button.visible = best_moment_offered and (screen == Screen.RESULT or (screen == Screen.FINISHED and not sheet_only))
+	depot_button.visible = screen == Screen.DEPOT_START
+	platform_button.visible = screen == Screen.DEPOT_START
 	for b in fps_buttons:
 		b.visible = screen == Screen.SETTINGS
 	for scale in volume_scales:
@@ -547,7 +654,88 @@ func _refresh_screen() -> void:
 		b.visible = screen == Screen.GRAPHICS and _wanted_level < 0
 	confirm_button.visible = screen == Screen.GRAPHICS and _wanted_level >= 0
 	back_button.visible = not _under.is_empty()
+	_fill_card()
 	_layout()
+
+
+func _fill_card() -> void:
+	match screen:
+		Screen.CAREER:
+			_sheet.card = {"title": "Career", "note": "%d of %d stars" % [career.total_stars(), Career.count() * 3]}
+			page_button.label = "Earlier levels" if (_page + 1) * LEVELS_PER_PAGE >= Career.count() else "More levels"
+			for i in card_buttons.size():
+				var b := card_buttons[i]
+				var level: Dictionary = Career.LEVELS[i]
+				var open := career.is_unlocked(i)
+				b.stars = career.stars(i) if open else -1
+				if open:
+					b.note = "%s %s %s" % [_station(level.from), Style.ARROW, _station(level.to)]
+				elif career.total_stars() < int(level.need):
+					b.note = "Closed. Needs %d stars" % level.need
+				else:
+					b.note = "Closed. Pass level %d" % i
+		Screen.LEVEL:
+			var level: Dictionary = Career.LEVELS[_card_level]
+			var setup := Career.setup_for(_card_level, depot_offered)
+			var goal: int = level.goal
+			var from := "Diabari depot, then %s" % _station(level.from) if setup.depot else _station(level.from)
+			var limits: Array = level.limits
+			_sheet.card = {"title": "%d. %s" % [_card_level + 1, level.title], "lines": [
+				["From", from], ["To", _station(level.to)],
+				["Controls", "Easy" if level.mode == TrainSim.Mode.EASY else "Realistic"],
+				["Time", "%s, %s" % [setup.time_text(), setup.weather_text().to_lower()]],
+				["Goal", Career.goal_text(_card_level)],
+				["Stars", "1: %s   2: %s   3: %s" % [Career.number_text(goal, limits[0]),
+						Career.number_text(goal, limits[1]), Career.number_text(goal, limits[2])]],
+				["Your best", "%d of 3 stars" % career.stars(_card_level)]]}
+		Screen.RESULT:
+			var i: int = _result.level
+			var unlocked: Array = _result.get("unlocked", [])
+			var lines: Array = [["Goal", Career.goal_text(i)], ["You", _result.reached]]
+			if not unlocked.is_empty():
+				lines.append(["Now open", "Level %d, %s" % [unlocked[0] + 1, Career.LEVELS[unlocked[0]].title]])
+			_sheet.card = {"title": "%d. %s" % [i + 1, Career.LEVELS[i].title],
+					"note": "Passed" if _result.stars > 0 else "Not passed", "stars": _result.stars, "lines": lines}
+		Screen.DEPOT_START:
+			_sheet.card = {"title": "Where do you start?", "note": "Realistic"}
+		Screen.FAILED:
+			_sheet.card = {"title": "Trip ended", "text": _failed_text}
+
+
+func _station(index: int) -> String:
+	return _line.names[index] if index < _line.names.size() else ""
+
+
+func _set_cab_offered(on: bool) -> void:
+	cab_offered = on
+	if _root != null:
+		cab_button.visible = on
+		_layout()
+
+
+func _set_career(new_career: Career) -> void:
+	career = new_career
+	if _root != null:
+		_refresh_screen()
+
+
+func _on_card(index: int) -> void:
+	if career.is_unlocked(index):
+		_card_level = index
+		_open(Screen.LEVEL)
+
+
+func _on_card_start() -> void:
+	set_mode(Career.LEVELS[_card_level].mode)
+	_show(Screen.DRIVING)
+	level_selected.emit(_card_level)
+
+
+func _on_depot(depot: bool) -> void:
+	scored_setup.depot = depot
+	set_mode(TrainSim.Mode.REALISTIC)
+	_show(Screen.DRIVING)
+	mode_selected.emit(TrainSim.Mode.REALISTIC)
 
 
 func _open(new_screen: Screen) -> void:
@@ -576,6 +764,7 @@ func _set_settings(new_settings: GameSettings) -> void:
 	for i in fps_buttons.size():
 		fps_buttons[i].selected = GameSettings.FPS_CHOICES[i] == settings.fps
 	vibration_button.value = "On" if settings.vibration else "Off"
+	cutscene_button.value = "On" if settings.cutscenes else "Off"
 	for i in volume_scales.size():
 		var volume := settings.volumes[GameSettings.BUSES[i]]
 		volume_scales[i].step = roundi(volume * VOLUME_STEPS)
@@ -655,6 +844,10 @@ func _choose(new_mode: int) -> void:
 
 
 func _on_start() -> void:
+	if _choice == TrainSim.Mode.REALISTIC and depot_offered:
+		_open(Screen.DEPOT_START)
+		return
+	scored_setup.depot = false
 	set_mode(_choice)
 	_show(Screen.DRIVING)
 	mode_selected.emit(_choice)
@@ -721,11 +914,13 @@ func _lower_limit_ahead(sim: TrainSim, route: RouteData, limit: float) -> float:
 
 func _buttons() -> Array[HudButton]:
 	var out: Array[HudButton] = [go_button, brake_button, doors_button, close_button, horn_button, emergency_button,
-			camera_button, pause_button, easy_button, realistic_button, start_button, free_button, weather_button,
+			camera_button, cab_button, pause_button, career_button, page_button, card_start_button, next_button, retry_button,
+			career_back_button, sheet_button, best_button, depot_button, platform_button, cutscene_button, easy_button, realistic_button, start_button, free_button, weather_button,
 			settings_button, graphics_button, credits_button, vibration_button, easy_box, realistic_box, free_start_button, resume_button, restart_button, menu_button, confirm_button, back_button]
 	out.append_array(level_buttons)
 	out.append_array(fps_buttons)
 	out.append_array(weather_buttons)
+	out.append_array(card_buttons)
 	return out
 
 
@@ -849,27 +1044,35 @@ func _layout_forms(view: Vector2, s: Rect2) -> void:
 			_place(easy_button, Rect2(x, y, w, row))
 			_place(realistic_button, Rect2(x, y + row, w, row))
 			_place(start_button, Rect2(x, y + row * 2.0, w, row))
-			_sheet.side = Rect2(s.end.x - 270.0, s.end.y - row * 3.0, 270.0, row * 3.0)
-			_place_rows([free_button, weather_button, settings_button], _sheet.side.position, _sheet.side.size.x)
-		Screen.PAUSED, Screen.ENDED:
+			var side_rows: Array[HudButton] = [free_button, weather_button, settings_button]
+			if career_button.visible:
+				side_rows.push_front(career_button)
+			_sheet.side = Rect2(s.end.x - 270.0, s.end.y - row * side_rows.size(), 270.0, row * side_rows.size())
+			_place_rows(side_rows, _sheet.side.position, _sheet.side.size.x)
+		Screen.PAUSED, Screen.ENDED, Screen.FAILED:
 			var w := 460.0
 			var rows: Array[HudButton] = [resume_button, restart_button]
-			if screen == Screen.ENDED:
+			if screen != Screen.PAUSED:
 				rows = [restart_button]
 			if menu_button.visible:
 				rows.append(menu_button)
 			if screen == Screen.PAUSED:
 				rows.append(settings_button)
-			_sheet.paper = _centred(s, w, 92.0 + row * rows.size())
-			_place_rows(rows, _sheet.paper.position + Vector2(0, 92), w)
+			var head := 92.0
+			if screen == Screen.FAILED:
+				w = 700.0
+				head = 84.0 + 200.0
+			_sheet.paper = _centred(s, w, head + row * rows.size())
+			_place_rows(rows, _sheet.paper.position + Vector2(0, head), w)
 		Screen.FINISHED:
 			var side := 270.0
 			var w := minf(s.size.x - side - 24.0, 1000.0)
 			var x := s.position.x + (s.size.x - w - side - 24.0) * 0.5
 			_sheet.paper = Rect2(x, s.position.y, w, s.size.y)
-			var rows: Array[HudButton] = [restart_button]
-			if menu_button.visible:
-				rows.append(menu_button)
+			var rows: Array[HudButton] = []
+			for b: HudButton in [best_button, restart_button, menu_button, back_button]:
+				if b.visible:
+					rows.append(b)
 			_sheet.side = Rect2(x + w + 24.0, s.end.y - row * rows.size(), side, row * rows.size())
 			_place_rows(rows, _sheet.side.position, side)
 		Screen.GRAPHICS:
@@ -889,7 +1092,8 @@ func _layout_forms(view: Vector2, s: Rect2) -> void:
 			_place(credits_button, Rect2(at.x, at.y + row * 3.0, half, row))
 			for i in volume_scales.size():
 				_place(volume_scales[i], Rect2(at.x + half, at.y + row * i, half, row))
-			_place(back_button, Rect2(at.x, at.y + row * 4.0, half * 2.0, row))
+			_place(cutscene_button, Rect2(at.x, at.y + row * 4.0, half, row))
+			_place(back_button, Rect2(at.x + half, at.y + row * 4.0, half, row))
 		Screen.FREE:
 			var line_h := 136.0
 			_sheet.paper = _centred(s, minf(s.size.x, 1120.0), 84.0 + line_h + row * 3.0)
@@ -911,6 +1115,41 @@ func _layout_forms(view: Vector2, s: Rect2) -> void:
 			_place(hour_scale, Rect2(at, Vector2(w, row)))
 			_place_boxes(weather_buttons, Rect2(at.x, at.y + row, w, row))
 			_place(back_button, Rect2(at.x, at.y + row * 2.0, w, row))
+		Screen.CAREER:
+			var w := minf(s.size.x, 1120.0)
+			var per_column := LEVELS_PER_PAGE / 2
+			_sheet.paper = _centred(s, w, 84.0 + row * (per_column + 1))
+			var at := _sheet.paper.position + Vector2(0, 84)
+			for i in card_buttons.size():
+				var n := i % LEVELS_PER_PAGE
+				_place(card_buttons[i], Rect2(at.x + (n / per_column) * w * 0.5, at.y + (n % per_column) * row, w * 0.5, row))
+				card_buttons[i].ruled_right = n < per_column
+			_place(back_button, Rect2(at.x, at.y + per_column * row, w * 0.5, row))
+			_place(page_button, Rect2(at.x + w * 0.5, at.y + per_column * row, w * 0.5, row))
+		Screen.LEVEL:
+			var w := 820.0
+			_sheet.paper = _centred(s, w, 84.0 + 44.0 * 7 + row)
+			var at := Vector2(_sheet.paper.position.x, _sheet.paper.end.y - row)
+			_place(back_button, Rect2(at, Vector2(w * 0.4, row)))
+			_place(card_start_button, Rect2(at.x + w * 0.4, at.y, w * 0.6, row))
+		Screen.RESULT:
+			var w := 820.0
+			var rows := 2
+			_sheet.paper = _centred(s, w, 84.0 + 96.0 + 44.0 * 3 + row * rows)
+			var at := Vector2(_sheet.paper.position.x, _sheet.paper.end.y - row * rows)
+			var top: Array[HudButton] = [retry_button]
+			if next_button.visible:
+				top.append(next_button)
+			var under: Array[HudButton] = [career_back_button, sheet_button]
+			if best_button.visible:
+				under.append(best_button)
+			under.append(menu_button)
+			_place_boxes(under, Rect2(at.x, at.y, w, row))
+			_place_boxes(top, Rect2(at.x, at.y + row, w, row))
+		Screen.DEPOT_START:
+			var w := 700.0
+			_sheet.paper = _centred(s, w, 84.0 + row * 3.0)
+			_place_rows([depot_button, platform_button, back_button], _sheet.paper.position + Vector2(0, 84), w)
 		Screen.CREDITS:
 			var w := minf(s.size.x, 1100.0)
 			var paper := Rect2(s.get_center().x - w * 0.5, s.position.y, w, s.size.y)
@@ -1055,7 +1294,9 @@ func _key(event: InputEventKey) -> bool:
 				Screen.START: return _press_key(id, start_button)
 				Screen.PAUSED: return _press_key(id, resume_button)
 				Screen.FREE: return _press_key(id, free_start_button)
-				Screen.FINISHED, Screen.ENDED: return _press_key(id, restart_button)
+				Screen.FINISHED, Screen.ENDED, Screen.FAILED: return _press_key(id, restart_button)
+				Screen.LEVEL: return _press_key(id, card_start_button)
+				Screen.RESULT: return _press_key(id, next_button if next_button.visible else retry_button)
 	return false
 
 

@@ -39,14 +39,18 @@ const CARRIER_WIRE_Y := 5.9
 const CARRIER_SAG := 0.42
 const SIGN_X := -2.3  # signals and boards beside the player's track
 
-## Branch from the depot north-west of Uttara North. It runs beside the station on its own
-## viaduct and joins the other track south of it.
+## The Diabari depot lies at ground level north-west of Uttara North. One track climbs out
+## of it and splits: the lead crosses to the player's track north of the station, and the
+## branch runs beside the station on its own viaduct and joins the other track south of it.
 const DEPOT_X := 14.8
 const DEPOT_HALF := 2.75
-const DEPOT_TURN_M := 40.0
+const YARD_X := 62.0  # the depot's exit track, right of the player's track
+const YARD_Y := 0.6  # rail top in the depot
+const YARD_M := -590.0  # the climb starts here
+const SPLIT_M := -330.0  # at full height; lead and branch part here
+const LEAD_END_M := 20.0  # from here on the lead is the player's track
 const DEPOT_JOIN_FROM_M := 230.5
 const DEPOT_JOIN_TO_M := 390.5
-const DEPOT_TURN := 0.0006
 
 const WIRE := Color(0.30, 0.19, 0.13)
 const ROAD := Color(0.27, 0.27, 0.28)
@@ -61,6 +65,9 @@ const LAMPS: Array[Color] = [Color(0.02, 1.0, 0.36), Color(1.0, 0.62, 0.0), Colo
 ## Signals beside the player's track: at_m, aspect, proceed (not red), and station, the
 ## index of the station that a departure signal belongs to, or -1.
 var signals: Array[Dictionary] = []
+## A signal held at red, as a chainage (TripEvents.red_signal_m()), or -1 for none. The
+## signal nearest to it shows red and the one before it yellow. main sets it.
+var held_signal_m := -1.0
 
 var _route: RouteData
 var _stations: Array[Node3D] = []
@@ -84,6 +91,7 @@ func build(route: RouteData, with_ground: bool = true) -> void:
 	_add_line()
 	_add_overhead()
 	_add_depot_branch()
+	_add_lead()
 	_add_signs()
 	var builder := StationBuilder.new(route)
 	for i in route.stations.size():
@@ -163,18 +171,32 @@ func _signal(at_m: float, station: int) -> Dictionary:
 ## served and the train doors are closed. The last one before a red signal shows yellow.
 func _update_signals(sim: TrainSim) -> void:
 	var next_is_red := true
+	var held := _signal_near(held_signal_m)
 	for i in range(signals.size() - 1, -1, -1):
 		var item := signals[i]
 		var red: bool = item.at_m < sim.position_m
 		if item.station >= 0:
 			red = red or item.station == signals[-1].station or sim.next_station <= item.station \
 					or sim.doors != TrainSim.Doors.CLOSED
-		var aspect := Aspect.RED if red else Aspect.YELLOW if next_is_red and item.station < 0 else Aspect.GREEN
+		red = red or i == held
+		var warns: bool = next_is_red and (item.station < 0 or i == held - 1)
+		var aspect := Aspect.RED if red else Aspect.YELLOW if warns else Aspect.GREEN
 		next_is_red = red
 		if aspect != item.aspect:
 			item.aspect = aspect
 			item.proceed = aspect != Aspect.RED
 			_show_lamp(i)
+
+
+## The index of the signal nearest to chainage m, or -2 when m is negative.
+func _signal_near(m: float) -> int:
+	var best := -2
+	if m < 0.0:
+		return best
+	for i in signals.size():
+		if best < 0 or absf(signals[i].at_m - m) < absf(signals[best].at_m - m):
+			best = i
+	return best
 
 
 func _show_lamp(i: int) -> void:
@@ -207,7 +229,7 @@ func _add_line() -> void:
 			if _near_platform(m, 0.0):
 				continue
 			walls.append(frame)
-			if not (m > _depot_open_m() and m < DEPOT_JOIN_TO_M):
+			if not (m > _depot_open_m() and m < DEPOT_JOIN_TO_M) and not _lead_crosses_wall(m):
 				walls.append(frame * StationBuilder.side(true) * Transform3D(Basis(Vector3.UP, PI), Vector3.ZERO))
 		var title := "%d" % roundi(start)
 		_add_many("Track" + title, module, tracks, middle, NEAR_RANGE)
@@ -324,19 +346,107 @@ func _wire(batch: MeshBatch, path: Array[Vector3], radius: float, color: Color, 
 
 # --- Depot branch ---
 
-## Distance of the depot track to the right of the player's track.
+## Distance of the depot branch to the right of the player's track.
 static func depot_offset(m: float) -> float:
-	if m < DEPOT_TURN_M:
-		return DEPOT_X + (DEPOT_TURN_M - m) * (DEPOT_TURN_M - m) * DEPOT_TURN
+	if m < 0.0:
+		return lerpf(YARD_X, DEPOT_X, smoothstep(SPLIT_M, 0.0, m))
 	return lerpf(DEPOT_X, TRACK_SPACING, smoothstep(DEPOT_JOIN_FROM_M, DEPOT_JOIN_TO_M, m))
 
 
-## Rail top on the depot track beside chainage m, with -Z along it.
+## Distance of the lead track to the right of the player's track.
+static func lead_offset(m: float) -> float:
+	return YARD_X * (1.0 - smoothstep(SPLIT_M, LEAD_END_M, m))
+
+
+## Rail height of the depot tracks: ground level in the yard, then a climb to the viaduct.
+static func depot_height(route: RouteData, m: float) -> float:
+	return lerpf(YARD_Y, route.rail_height, smoothstep(YARD_M, SPLIT_M, m))
+
+
+## Rail top on the depot branch beside chainage m, with -Z along it.
 static func depot_transform_at(route: RouteData, m: float) -> Transform3D:
+	return _beside(route, m, depot_offset(m), (depot_offset(m + 0.5) - depot_offset(m - 0.5)))
+
+
+## Rail top on the lead track beside chainage m, with -Z along it.
+static func lead_transform_at(route: RouteData, m: float) -> Transform3D:
+	return _beside(route, m, lead_offset(m), (lead_offset(m + 0.5) - lead_offset(m - 0.5)))
+
+
+static func _beside(route: RouteData, m: float, side: float, slope: float) -> Transform3D:
 	var at := route.transform_at(m)
-	var slope := (depot_offset(m + 0.5) - depot_offset(m - 0.5))
-	var here := at * Transform3D(Basis(Vector3.UP, -atan(slope)), Vector3(depot_offset(m), 0, 0))
-	return here
+	var rise := depot_height(route, m + 0.5) - depot_height(route, m - 0.5)
+	var basis := at.basis * Basis(Vector3.UP, -atan(slope)) * Basis(Vector3.RIGHT, atan(rise / sqrt(1.0 + slope * slope)))
+	return Transform3D(basis, at * Vector3(side, depot_height(route, m) - route.rail_height, 0.0))
+
+
+## Where the lead passes through the right-hand parapet of the line.
+static func _lead_crosses_wall(m: float) -> bool:
+	var x := lead_offset(m)
+	return m < LEAD_END_M and x > TRACK_SPACING - 0.5 and x < DECK_RIGHT + 3.5
+
+
+## The part of the lead between the depot branch and the line.
+func _add_lead() -> void:
+	var sleeper := _sleeper_mesh()
+	var wall := LineParts.wall_module()
+	var wall_far := LineParts.wall_module_far()
+	var start := SPLIT_M
+	while start < LEAD_END_M - 0.01:
+		var end := minf(start + 70.0, LEAD_END_M)
+		var middle := lead_transform_at(_route, (start + end) / 2.0).origin
+		var kit := MeshKit.new(middle)
+		var rings: Array[Transform3D] = []
+		var m := start
+		while m < end - 0.01:
+			rings.append(lead_transform_at(_route, m))
+			m += RING_M
+		rings.append(lead_transform_at(_route, end))
+		# Just under the decks that it joins, so that the two never flicker.
+		var strips := LineParts.girder_strips(0.0, 2.2, 0.9)
+		for strip: Array in strips:
+			strip[0].y -= 0.026
+			strip[1].y -= 0.026
+		var slab := [Vector2(-2.2, BASE_Y - 0.026), Vector2(2.2, BASE_Y - 0.026), LineParts.CONCRETE_LOW]
+		kit.of("concrete").sweep(rings, [slab] + strips, start)
+		kit.of("rust").sweep(rings, LineParts.rail_strips(0.0), start)
+		kit.of("rail").sweep(rings, LineParts.rail_head_strips(0.0), start)
+		var title := "%d" % roundi(start)
+		_add_mesh("Lead" + title, kit.mesh(), middle, STRUCTURE_RANGE)
+		var sleepers: Array[Transform3D] = []
+		for i in roundi((end - start) / SLEEPER_EVERY_M):
+			var at := start + (i + 0.5) * SLEEPER_EVERY_M
+			# Only where it has left the other tracks' sleepers behind.
+			if lead_offset(at) > TRACK_SPACING + 2.4 and depot_offset(at) - lead_offset(at) > 2.4:
+				var frame := lead_transform_at(_route, at)
+				frame.origin -= middle
+				sleepers.append(frame)
+		if not sleepers.is_empty():
+			_add_many("LeadSleepers" + title, sleeper, sleepers, middle, NEAR_RANGE + 60.0)
+		var walls: Array[Transform3D] = []
+		for i in roundi((end - start) / LineParts.MODULE_M):
+			var at := start + (i + 0.5) * LineParts.MODULE_M
+			if lead_offset(at) < DECK_RIGHT + 3.5 or depot_offset(at) - lead_offset(at) < 5.5:
+				continue
+			var frame := lead_transform_at(_route, at)
+			frame.origin -= middle
+			walls.append(frame * Transform3D(Basis(Vector3.UP, PI), Vector3.ZERO))
+			walls.append(frame)
+		if not walls.is_empty():
+			_add_many("LeadWalls" + title, wall, walls, middle, NEAR_RANGE)
+			_add_many("LeadWallsFar" + title, wall_far, walls, middle, STRUCTURE_RANGE, NEAR_RANGE)
+		start = end
+	var pier := LineParts.pier(-_route.rail_height, 0.0, 1.55)
+	var p := SPLIT_M + 20.0
+	while p < -45.0:
+		if lead_offset(p) > DECK_RIGHT + 2.0 and depot_offset(p) - lead_offset(p) > 4.0:
+			_add_mesh("LeadPier%d" % roundi(p), pier, Vector3.ZERO, STRUCTURE_RANGE).transform = lead_transform_at(_route, p)
+		p += PIER_EVERY_M
+	var m := SPLIT_M
+	var place := func(at: float) -> Transform3D: return lead_transform_at(_route, at)
+	while m < LEAD_END_M - 1.0:
+		_add_wires("LeadWires", m, minf(m + 35.0, LEAD_END_M), [[0.0, 0]], place)
+		m += 35.0
 
 
 ## Where the two decks meet, on the track grid.
@@ -347,14 +457,18 @@ static func _depot_open_m() -> float:
 	return m
 
 
-func _add_depot_branch() -> void:
-	var open := _depot_open_m()
+static func _sleeper_mesh() -> ArrayMesh:
 	var sleeper := MeshKit.new()
 	sleeper.of("concrete").bevel(Vector3(-1.2, -0.30, -0.12), Vector3(1.2, -0.146, 0.12), 0.025, LineParts.CONCRETE, "y")
 	for x: float in [-RAIL_X, RAIL_X]:
 		for out: float in [-1.0, 1.0]:
 			sleeper.of("rust").bevel(Vector3(x + out * 0.10 - 0.035, -0.146, -0.05), Vector3(x + out * 0.10 + 0.035, -0.105, 0.05), 0.01, Color.WHITE, "y")
-	var sleeper_mesh := sleeper.mesh()
+	return sleeper.mesh()
+
+
+func _add_depot_branch() -> void:
+	var open := _depot_open_m()
+	var sleeper_mesh := _sleeper_mesh()
 	var wall := LineParts.wall_module()
 	var wall_far := LineParts.wall_module_far()
 	var start := START_M
@@ -404,22 +518,31 @@ func _add_depot_branch() -> void:
 			var at := start + (i + 0.5) * LineParts.MODULE_M
 			var frame := depot_transform_at(_route, at)
 			frame.origin -= middle
+			if depot_height(_route, at) < 2.0:
+				continue
 			walls.append(frame * Transform3D(Basis(Vector3.UP, PI), Vector3.ZERO))
-			if at < open:
+			if at < open and not (at > SPLIT_M and depot_offset(at) - lead_offset(at) < 5.5):
 				walls.append(frame)
+		if walls.is_empty():
+			start = end
+			continue
 		_add_many("DepotWalls" + titles, wall, walls, middle, NEAR_RANGE)
 		_add_many("DepotWallsFar" + titles, wall_far, walls, middle, STRUCTURE_RANGE, NEAR_RANGE)
 		start = end
 	var pier := LineParts.pier(-_route.rail_height, 0.0, 1.55)
 	var m := START_M + 15.0
 	while m < DEPOT_JOIN_TO_M - 60.0:
-		_add_mesh("DepotPier%d" % roundi(m), pier, Vector3.ZERO, STRUCTURE_RANGE).transform = depot_transform_at(_route, m)
+		var tall := depot_height(_route, m)
+		if tall > 3.0:
+			var frame := depot_transform_at(_route, m)
+			frame.basis = Basis(Vector3.UP, atan2(frame.basis.z.x, frame.basis.z.z)).scaled_local(Vector3(1, tall / _route.rail_height, 1))
+			_add_mesh("DepotPier%d" % roundi(m), pier, Vector3.ZERO, STRUCTURE_RANGE).transform = frame
 		m += PIER_EVERY_M
 	var mast := LineParts.mast()
 	m = ceilf(START_M / POLE_EVERY_M) * POLE_EVERY_M + 12.5
 	var place := func(at: float) -> Transform3D: return depot_transform_at(_route, at)
 	while m < DEPOT_JOIN_TO_M - 5.0:
-		if m < DEPOT_JOIN_TO_M - 40.0:
+		if m < DEPOT_JOIN_TO_M - 40.0 and not (m > SPLIT_M and depot_offset(m) - lead_offset(m) < 8.0):
 			_add_mesh("DepotMast%d" % roundi(m), mast, Vector3.ZERO, DETAIL_RANGE).transform = place.call(m)
 		_add_wires("DepotWires", m, minf(m + POLE_EVERY_M, DEPOT_JOIN_TO_M), [[0.0, 0]], place)
 		m += POLE_EVERY_M

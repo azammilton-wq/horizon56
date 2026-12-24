@@ -7,7 +7,7 @@ const Style := preload("res://ui/hud_style.gd")
 const INK_MASK := preload("res://ui/art/ink.png")
 
 ## Same numbers as Hud.Screen.
-enum Kind { START, DRIVING, PAUSED, FINISHED, GRAPHICS, CREDITS, SETTINGS, FREE, WEATHER, ENDED }
+enum Kind { START, DRIVING, PAUSED, FINISHED, GRAPHICS, CREDITS, SETTINGS, FREE, WEATHER, ENDED, CAREER, LEVEL, RESULT, DEPOT_START, FAILED }
 
 const STAMP_SHADER := "shader_type canvas_item;
 uniform sampler2D ink : repeat_enable;
@@ -31,6 +31,9 @@ var held_text := ""
 var mode_name := ""
 ## Restart notice on the graphics form.
 var notice := ""
+## What the career sheets and the failed trip sheet print: title, note, stars,
+## lines (pairs of a label and a text) and text.
+var card := {}
 
 var _stamp: Control
 
@@ -76,9 +79,28 @@ func _draw() -> void:
 			_heading(paper, "Time and weather", 84.0)
 		Kind.FINISHED: _draw_trip_sheet()
 		Kind.GRAPHICS: _draw_graphics()
+		Kind.CAREER, Kind.LEVEL, Kind.RESULT, Kind.DEPOT_START, Kind.FAILED: _draw_card()
 		Kind.CREDITS:
 			_sheet(paper)
 			_heading(paper, "Credits and licences", 84.0)
+
+
+func _draw_card() -> void:
+	_sheet(paper)
+	_heading(paper, card.get("title", ""), 84.0, card.get("note", ""))
+	var y := paper.position.y + 84.0
+	if card.has("stars"):
+		for i in 3:
+			Style.star(self, Vector2(paper.get_center().x + (i - 1) * 76, y + 50), 30, i < int(card.stars), Style.INK)
+		y += 96.0
+	for line: Array in card.get("lines", []):
+		Style.text(self, Rect2(paper.position.x + 24, y, 150, 44), line[0], 20, Style.INK_SOFT, HORIZONTAL_ALIGNMENT_LEFT, Style.regular())
+		Style.text(self, Rect2(paper.position.x + 184, y, paper.size.x - 208, 44), line[1], 24, Style.INK, HORIZONTAL_ALIGNMENT_LEFT)
+		Style.across(self, paper.position.x, paper.end.x, y + 44, Style.RULE, 1.5)
+		y += 44.0
+	var words: String = card.get("text", "")
+	if words != "":
+		draw_multiline_string(Style.regular(), Vector2(paper.position.x + 24, y + 44), words, HORIZONTAL_ALIGNMENT_LEFT, paper.size.x - 48, 28, 6, Style.INK)
 
 
 func _sheet(r: Rect2) -> void:

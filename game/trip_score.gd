@@ -69,6 +69,11 @@ var time := 0.0
 ## index, name, due, actual, clock (the start of the trip), late_s, late (enough to matter), error_m, missed,
 ## points, stars.
 var rows: Array[Dictionary] = []
+## The stations where the trip starts and ends.
+var first := 0
+var last := 0
+## Points taken off the trip for what went wrong on the way.
+var penalties := 0.0
 
 var _route: RouteData
 var _arrive: Array[float] = []
@@ -77,13 +82,27 @@ var _harshest := 0.0
 var _jerk := 0.0
 
 
-func _init(route: RouteData, trip_mode: int) -> void:
+func _init(route: RouteData, trip_mode: int, from := 0, to := -1) -> void:
 	_route = route
 	mode = trip_mode
-	_arrive = [0.0]
-	for i in range(1, route.stations.size()):
+	var end := route.stations.size() - 1
+	first = clampi(from, 0, end - 1)
+	last = end if to < 0 else clampi(to, first + 1, end)
+	# The timetable begins at the first station of the trip.
+	_arrive.resize(end + 1)
+	_arrive.fill(0.0)
+	for i in range(first + 1, end + 1):
 		var run := _run_time(float(route.stations[i - 1].stop_m), float(route.stations[i].stop_m))
-		_arrive.append(ceilf((_arrive[i - 1] + DWELL + run) / ROUND_TO) * ROUND_TO)
+		_arrive[i] = ceilf((_arrive[i - 1] + DWELL + run) / ROUND_TO) * ROUND_TO
+
+
+## True for a trip over the whole line, the only kind whose best is kept.
+func is_full() -> bool:
+	return first == 0 and last == _route.stations.size() - 1
+
+
+func penalise(points: float) -> void:
+	penalties += maxf(points, 0.0)
 
 
 # --- Timetable ---
@@ -138,7 +157,7 @@ func emergency_used() -> void:
 
 ## The train stands at a station. Called again if it creeps to a better place.
 func stopped(index: int, error_m: float) -> Dictionary:
-	if index < 1:
+	if index <= first or index > last:
 		return {}
 	_drop(index)
 	var late := time - due(index)
@@ -154,7 +173,7 @@ func stopped(index: int, error_m: float) -> Dictionary:
 
 ## The train went past a station, or left it without opening the doors.
 func missed(index: int) -> Dictionary:
-	if index < 1:
+	if index <= first or index > last:
 		return {}
 	_drop(index)
 	var row := _add(index, time - due(index), 0.0, true, 0.0)
@@ -210,12 +229,13 @@ static func stars_for(points: float) -> int:
 	return 1
 
 
-## Average points over every station of the line, with missed ones as 0.
+## Average points over every station of the trip, with missed ones as 0, less
+## the penalties.
 func trip_points() -> float:
 	var total := 0.0
 	for row in rows:
 		total += row.points
-	return total / maxf(_route.stations.size() - 1, 1.0)
+	return maxf(total / maxf(last - first, 1.0) - penalties, 0.0)
 
 
 func trip_stars() -> int:
@@ -268,7 +288,7 @@ static func best(for_mode: int, path: String = SAVE_PATH) -> float:
 ## Saves this trip if it beats the best one. Returns true when it did.
 func save_best(path: String = SAVE_PATH) -> bool:
 	var points := trip_points()
-	if trip_stars() == 0 or points <= best(mode, path):
+	if not is_full() or trip_stars() == 0 or points <= best(mode, path):
 		return false
 	var file := ConfigFile.new()
 	file.load(path)

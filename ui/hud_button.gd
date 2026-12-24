@@ -52,6 +52,8 @@ var font_size := 30
 var value := "": set = _set_value
 ## A rule at the right-hand side, between boxes that stand next to each other.
 var ruled_right := false
+## Stars of a career level at the right-hand end, 0 to 3, -1 for none.
+var stars := -1: set = _set_stars
 
 var _inside := {}
 var _held := 0.0
@@ -167,6 +169,11 @@ func _set_value(v: String) -> void:
 		queue_redraw()
 
 
+func _set_stars(v: int) -> void:
+	stars = v
+	queue_redraw()
+
+
 func _set_selected(v: bool) -> void:
 	selected = v
 	queue_redraw()
@@ -220,11 +227,16 @@ func _draw_row() -> void:
 	if value != "":
 		Style.text(self, Rect2(size.x * 0.5, 0, size.x * 0.5 - 24, size.y), value, font_size - 4, Style.METRO_GREEN, HORIZONTAL_ALIGNMENT_RIGHT, Style.heavy())
 	var x := 56.0 if can_select else 24.0
+	var right := 16.0
+	if stars >= 0:
+		right = 122.0
+		for i in 3:
+			Style.star(self, Vector2(size.x - 92 + i * 32, size.y * 0.5), 13, i < stars, Style.INK)
 	if note == "":
-		Style.text(self, Rect2(x, 0, size.x - x - 16, size.y), label, font_size, ink, HORIZONTAL_ALIGNMENT_LEFT)
+		Style.text(self, Rect2(x, 0, size.x - x - right, size.y), label, font_size, ink, HORIZONTAL_ALIGNMENT_LEFT)
 		return
-	Style.text(self, Rect2(x, size.y * 0.5 - 38, size.x - x - 16, 40), label, font_size, ink, HORIZONTAL_ALIGNMENT_LEFT)
-	Style.text(self, Rect2(x, size.y * 0.5 + 6, size.x - x - 16, 26), note, 20, Style.INK_SOFT, HORIZONTAL_ALIGNMENT_LEFT, Style.regular())
+	Style.text(self, Rect2(x, size.y * 0.5 - 38, size.x - x - right, 40), label, font_size, ink, HORIZONTAL_ALIGNMENT_LEFT)
+	Style.text(self, Rect2(x, size.y * 0.5 + 6, size.x - x - right, 26), note, 20, Style.INK_SOFT, HORIZONTAL_ALIGNMENT_LEFT, Style.regular())
 
 
 func _draw_solid() -> void:
