@@ -36,6 +36,8 @@ func _run() -> void:
 	_numbers()
 	for level in 4:
 		_trip(level)
+	_off_the_mark()
+	_events()
 	print("%d failed" % _failed)
 	quit(1 if _failed > 0 else 0)
 
@@ -190,4 +192,57 @@ func _trip(level: int) -> void:
 	_check(boarded > 0 and left > 0, "level %d: %d boarded and %d left on the way" % [level, boarded, left])
 	print("      level %d: %d moments of two people closer than 0.22 m; %.0f s, %d people now, next station %d" % [level, close, t, crowd.people.size(), sim.next_station])
 	print("      level %d: update %.3f ms on average, %.2f ms at most (%s)" % [level, _total / _updates, _worst, slow_text])
+	crowd.free()
+
+
+## Easy mode opens the doors up to 2 m from the mark, and people still board.
+func _off_the_mark() -> void:
+	for error: float in [-1.98, 1.98]:
+		var crowd := _crowd(2, 8.5)
+		var sim := TrainSim.new(_route, TrainSim.Mode.EASY)
+		sim.next_station = 3
+		sim.doors = TrainSim.Doors.CLOSED
+		sim.door_fraction = 0.0
+		sim.position_m = _route.stations[3].stop_m + error
+		_update(crowd, sim, STEP)
+		sim.press_doors()
+		var before := crowd._riders
+		var boarded := 0
+		var in_wall := 0
+		for i in 400:
+			sim.step(STEP)
+			_update(crowd, sim, STEP)
+			boarded += maxi(crowd._riders - before, 0)
+			before = crowd._riders
+			for p in crowd.people:
+				if p.door < 0:
+					continue
+				var at := p.at if p.frame < 6 else crowd._frames[p.door / 4].affine_inverse() * (crowd._frames[p.frame] * p.at)
+				var x := absf(at.x)
+				if x > 1.30 and x < 1.5 and absf(at.z - TrainMesh.DOOR_Z[p.door % 4]) > TrainMesh.DOOR_HALF - 0.18:
+					in_wall += 1
+		_check(boarded > 0 and in_wall == 0, "%.2f m off the mark: %d board, %d through a door post" % [error, boarded, in_wall])
+		crowd.free()
+
+
+## A passenger in the doorway and one at the edge, who both go back.
+func _events() -> void:
+	var crowd := _crowd(2, 8.5)
+	var sim := TrainSim.new(_route, TrainSim.Mode.EASY)
+	sim.next_station = 3
+	sim.doors = TrainSim.Doors.CLOSED
+	sim.door_fraction = 0.0
+	sim.position_m = _route.stations[3].stop_m
+	_update(crowd, sim, STEP)
+	for pair: Array in [[&"block_door", &"clear_door", Crowd.BLOCKING_X], [&"near_edge", &"step_back", Crowd.EDGE_X]]:
+		crowd.call(pair[0])
+		var p: Person = crowd._blocker if pair[0] == &"block_door" else crowd._edge
+		var home := p.spot.at if p != null else Vector3.ZERO
+		for i in 100:
+			_update(crowd, sim, STEP)
+		var there := p != null and absf(p.at.x - float(pair[2])) < 0.05
+		crowd.call(pair[1])
+		for i in 100:
+			_update(crowd, sim, STEP)
+		_check(there and p.at.distance_to(home) < 0.05, "%s and %s" % [pair[0], pair[1]])
 	crowd.free()

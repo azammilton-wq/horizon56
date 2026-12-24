@@ -27,6 +27,10 @@ extends RefCounted
 ##   next station and go departs as normal.
 ##
 ## Realistic mode has no help at all. The notch lever drives the train.
+##
+## Grip (1 on dry rail) limits what the wheels can pass to the rail. Asking for
+## more power than that makes them slip and gives less; braking takes longer.
+## The easy mode help plans its braking for the grip there is.
 
 enum Mode { EASY, REALISTIC }
 enum Doors { CLOSED, OPENING, OPEN, CLOSING }
@@ -66,6 +70,8 @@ const OVERSPEED_WARN := 0.5 / 3.6
 const OVERSPEED_TRIP := 5.0 / 3.6
 const OVERSPEED_TIME := 3.0
 
+## Share of full power and braking lost at once when the wheels spin.
+const SLIP_LOSS := 0.12
 const HELP_GENTLE := 0.70
 const HELP_LATE := 0.90
 const HELP_END_RATE := 0.25
@@ -112,6 +118,12 @@ var peak_jerk_since_departure := 0.0
 ## Hardest braking in m/s2, as a positive number.
 var harshest_brake := 0.0
 var mode: Mode
+## Set by main from WeatherSystem.grip.
+var grip := 1.0
+## True while the wheels slip (under power) or slide (braking).
+var slipping := false
+## Seconds the doors stay open at least. Longer in the rush hour.
+var min_dwell := MIN_DWELL
 
 var _route: RouteData
 var _limits: Array[Vector2] = []  # x: start chainage, y: limit in m/s
@@ -127,6 +139,7 @@ var _dwell := MIN_DWELL
 var _over_time := 0.0
 var _ending := false
 var _felt := 0.0
+var _reopen_pause := -1.0
 
 
 func _init(route: RouteData, sim_mode: Mode) -> void:
@@ -174,6 +187,14 @@ func emergency_brake() -> void:
 	_apply_emergency("Emergency brake used")
 
 
+## Something is in the way of the closing doors: they open again, and may be
+## closed once more after `pause` seconds.
+func reopen_doors(pause: float) -> void:
+	if doors == Doors.CLOSING:
+		_reopen_pause = pause
+		_set_doors(Doors.OPENING)
+
+
 # --- Questions ---
 
 ## Metres to the next stop marker, negative after passing it.
@@ -189,12 +210,12 @@ func can_open_doors() -> bool:
 
 
 func can_close_doors() -> bool:
-	return doors == Doors.OPEN and _dwell >= MIN_DWELL and not trip_finished
+	return doors == Doors.OPEN and _dwell >= min_dwell and not trip_finished
 
 
 ## Seconds until the doors may close.
 func dwell_left() -> float:
-	return maxf(0.0, MIN_DWELL - _dwell) if doors == Doors.OPEN else 0.0
+	return maxf(0.0, min_dwell - _dwell) if doors == Doors.OPEN else 0.0
 
 
 func tolerance() -> float:
@@ -250,6 +271,7 @@ func _tick() -> void:
 func _move(target: float, jerk: float) -> void:
 	if speed == 0.0 and target <= 0.0:
 		# Standing with the brake held.
+		slipping = false
 		_effort = 0.0
 		accel = 0.0
 		return
@@ -264,7 +286,8 @@ func _move(target: float, jerk: float) -> void:
 	# The brakes are controlled to give the asked rate, so resistance is part
 	# of it. Under power, resistance is taken off.
 	var drag := _resistance(speed)
-	accel = _effort - drag if _effort >= 0.0 else minf(_effort, -drag)
+	var effort := _adhesion(_effort)
+	accel = effort - drag if effort >= 0.0 else minf(effort, -drag)
 
 	var new_speed := speed + accel * TICK
 	if new_speed <= 0.0:
@@ -280,6 +303,19 @@ func _move(target: float, jerk: float) -> void:
 		position_m = _route.total_length
 		if speed > 0.0:
 			_stop()
+
+
+## What reaches the rail of the effort asked for.
+func _adhesion(effort: float) -> float:
+	slipping = false
+	if grip >= 1.0:
+		return effort
+	var most := (SERVICE_RATE + ROLLING if effort >= 0.0 else EMERGENCY_RATE if _emergency else SERVICE_RATE) * grip
+	if absf(effort) <= most + 1e-6:
+		return effort
+	slipping = true
+	# Spinning wheels pull worse. Sliding ones are caught by the brake control.
+	return most * (1.0 - SLIP_LOSS) if effort > 0.0 else -most
 
 
 func _feel() -> void:
@@ -341,7 +377,7 @@ func _limit_target() -> float:
 			allowed = limit.y
 		else:
 			var ahead := limit.x - position_m
-			allowed = minf(allowed, sqrt(limit.y * limit.y + 2.0 * LIMIT_BRAKE * ahead))
+			allowed = minf(allowed, sqrt(limit.y * limit.y + 2.0 * LIMIT_BRAKE * grip * ahead))
 	return LIMIT_GAIN * (allowed - LIMIT_MARGIN - speed) + _resistance(speed)
 
 
@@ -358,18 +394,18 @@ func _update_help(distance: float) -> void:
 	var to_creep := distance - CREEP_FROM
 	if speed > CREEP_SPEED and to_creep > 0.0:
 		creeping = false
-		if _go and _help_rate == HELP_GENTLE:
+		if _go and _help_rate == HELP_GENTLE * grip:
 			_help_rate = 0.0
 		# The player braked well below the needed speed: roll on for now.
 		if _help_rate > 0.0 and _slowing(speed, CREEP_SPEED, _help_rate).x < 0.5 * to_creep:
 			_help_rate = 0.0
 		if _help_rate == 0.0:
-			var rate := HELP_LATE if _go else HELP_GENTLE
+			var rate := (HELP_LATE if _go else HELP_GENTLE) * grip
 			if _predicted(CREEP_SPEED, rate) >= to_creep:
 				_help_rate = rate
 	else:
 		_help_rate = 0.0
-		creeping = to_creep <= 0.0 and _predicted(0.0, HELP_FINAL) < distance + HELP_OVERRUN
+		creeping = to_creep <= 0.0 and _predicted(0.0, HELP_FINAL * grip) < distance + HELP_OVERRUN
 	help_active = _help_rate > 0.0 or to_creep <= 0.0
 
 
@@ -378,7 +414,7 @@ func _help_target(distance: float) -> float:
 		return _follow(CREEP_SPEED, _help_rate, distance - CREEP_FROM)
 	if creeping:
 		return maxf(LIMIT_GAIN * (CREEP_SPEED - speed) + _resistance(speed), -CREEP_BRAKE)
-	return _follow(0.0, HELP_FINAL, distance + HELP_OVERRUN)
+	return _follow(0.0, HELP_FINAL * grip, distance + HELP_OVERRUN)
 
 
 ## Braking that reaches end_speed after `left` metres.
@@ -445,7 +481,8 @@ func _tick_doors() -> void:
 			door_fraction = minf(1.0, door_fraction + TICK / DOOR_TIME)
 			if door_fraction >= 1.0 - 1e-6:
 				door_fraction = 1.0
-				_dwell = 0.0
+				_dwell = 0.0 if _reopen_pause < 0.0 else min_dwell - _reopen_pause
+				_reopen_pause = -1.0
 				_set_doors(Doors.OPEN)
 				if next_station == _route.stations.size() - 1:
 					_finish()

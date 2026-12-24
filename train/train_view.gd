@@ -9,6 +9,7 @@ extends Node3D
 ## CarN follows the rails. CarN/Body leans and dips on the springs.
 
 const CARS := 6
+const CabDressing := preload("res://train/cab_dressing.gd")
 ## Platforms are on the left of the player's track, so only these doors move.
 const PLATFORM_SIDE := -1
 const DOOR_TRAVEL := 0.66
@@ -32,6 +33,9 @@ const MODELS: PackedStringArray = ["body_head", "body_mid", "nose", "under", "bo
 ## speed and the lever position are written on the middle screen of the 3D desk.
 var hud_desk := true: set = _set_hud_desk
 var livery: TrainLivery
+## The working parts of the cab, and the camera that looks along the platform.
+var dressing: CabDressing
+var platform_camera: PlatformCamera
 
 var _route: RouteData
 var _materials: TrainMaterials
@@ -69,6 +73,24 @@ func update_from(sim: TrainSim) -> void:
 	_move_springs(sim)
 	_move_doors(sim.door_fraction)
 	_update_desk(sim)
+	# The platform camera is part of realistic driving only.
+	if dressing.systems != null:
+		platform_camera.update_from(sim, _route)
+	dressing.update_from(sim, _route)
+
+
+## Realistic mode: the cab shows these switches, and the headlights and wipers
+## follow them. Call with null for a train that looks after itself. `events`
+## puts a red signal on the cab screen.
+func set_cab(systems: CabSystems, events: TripEvents = null) -> void:
+	dressing.systems = systems
+	dressing.events = events
+	if systems == null:
+		platform_camera.showing = false
+
+
+func lamp_material(lit: bool) -> Material:
+	return _materials.table["lamp_white" if lit else "lamp_dim"]
 
 
 ## Global eye position of the driver, looking ahead and slightly down.
@@ -238,6 +260,13 @@ func _add_body(i: int, body: Node3D) -> void:
 		_desk_text.outline_size = 0
 		_desk_text.visible = not hud_desk
 		shell.add_child(_desk_text)
+		platform_camera = PlatformCamera.new()
+		add_child(platform_camera)
+		dressing = CabDressing.new()
+		dressing.name = "Dressing"
+		dressing.platform_camera = platform_camera
+		shell.add_child(dressing)
+		dressing.setup(self)
 	if PANTOGRAPH_CARS.has(i):
 		_add_mesh(shell, "panto_base", "PantographBase")
 		var arm := Pantograph.new()

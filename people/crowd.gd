@@ -19,8 +19,12 @@ const SPREAD: Array[Array] = [[0.6, 0.4, 5.0, 0.4, 0.0, 0.0], [1.0, 1.0, 4.0, 1.
 	[1.0, 1.0, 2.6, 1.0, 0.8, 0.6], [1.0, 1.05, 1.7, 1.05, 1.0, 0.8]]
 ## Share of the places taken on arrival at each station, at the busiest hour.
 const LOAD: Array[float] = [0.30, 0.55, 0.60, 0.62, 0.78, 0.88, 0.80, 0.80, 0.80]
-## With the train further than this from the mark, the two pairs of doors do not meet.
-const MOST_ERROR := 1.5
+## With the train further than this from the mark, nobody gets on or off. Easy mode
+## opens the doors up to TrainSim.TOLERANCE_EASY, a little inside this.
+const MOST_ERROR := 2.05
+## From the track centreline: standing in a screen doorway, and on the yellow tiles.
+const BLOCKING_X := 1.68
+const EDGE_X := 2.35
 const GAP := 0.85  # seconds between two people in a door
 const HURRY := 2.3
 const REFRESH := 8  # frames in which everybody's distance is looked at once
@@ -67,6 +71,9 @@ var _car_spots: Array[Array] = []
 var _gates: Array[Gate] = []
 var _movers: Array[Person] = []
 var _riders := 0
+var _next := 0
+var _blocker: Person
+var _edge: Person
 var _last_m := 0.0
 var _last_doors := TrainSim.Doors.CLOSED
 var _ready_for := -1
@@ -130,6 +137,7 @@ func update_from(sim: TrainSim, delta: float) -> void:
 	if _fresh or absf(m - _last_m) > 30.0:
 		_start(sim)
 	_last_m = m
+	_next = sim.next_station
 	_open_station(_route.next_station_index(m))
 	for i in _bodies.size():
 		_frames[i] = _bodies[i].global_transform
@@ -151,6 +159,8 @@ func _start(sim: TrainSim) -> void:
 	people.clear()
 	_movers.clear()
 	_riders = 0
+	_blocker = null
+	_edge = null
 	for halt in _halts:
 		halt.index = -1
 		for spot in halt.near + halt.opposite:
@@ -276,6 +286,10 @@ func _remove(p: Person) -> void:
 	view.hide_person(p)
 	if p.spot != null and p.spot.taken == p:
 		p.spot.taken = null
+	if p == _blocker:
+		_blocker = null
+	if p == _edge:
+		_edge = null
 	people.erase(p)
 	_movers.erase(p)
 	_forget(p)
@@ -394,7 +408,8 @@ func _doors_open(halt: Halt, sim: TrainSim) -> void:
 	if halt == null or sim.next_station >= _route.stations.size() - 1:
 		return  # nobody boards at the last station
 	for spot in halt.near:
-		if spot.kind == CrowdSpot.Kind.QUEUE and spot.taken != null and spot.taken.does == Person.Does.REST:
+		if spot.kind == CrowdSpot.Kind.QUEUE and spot.taken != null and spot.taken.does == Person.Does.REST \
+				and spot.taken != _blocker:
 			_gates[spot.door].board.append(spot.taken)
 	for gate in _gates:
 		gate.board.sort_custom(func(a: Person, b: Person) -> bool: return a.spot.row < b.spot.row)
@@ -538,6 +553,64 @@ func _go_back(p: Person, halt: Halt) -> void:
 			p.spot = spot
 			break
 	_go(p, PackedVector3Array([p.spot.at]), p.spot.yaw, "idle")
+
+
+# --- Events ---
+
+## Somebody stands in a doorway, so the doors cannot close. Undone by clear_door().
+func block_door() -> void:
+	var halt := _halt_of(_next)
+	if halt == null or _blocker != null:
+		return
+	_blocker = _nearest_queuer(halt)
+	if _blocker == null:
+		return
+	var z := CrowdPlaces.screen_z(halt.front, _blocker.spot.door)
+	_go(_blocker, PackedVector3Array([Vector3(1.95, CrowdPlaces.FLOOR, z + 0.2), Vector3(BLOCKING_X, CrowdPlaces.FLOOR, z + 0.2)]), PI / 2.0, "idle")
+	_blocker.speed = HURRY
+
+
+func clear_door() -> void:
+	_send_back(_blocker)
+	_blocker = null
+
+
+## Somebody steps up close to the screen doors before the train comes in.
+func near_edge() -> void:
+	var halt := _halt_of(_next)
+	if halt == null or _edge != null:
+		return
+	_edge = _nearest_queuer(halt)
+	if _edge == null:
+		return
+	var z := CrowdPlaces.screen_z(halt.front, _edge.spot.door)
+	_go(_edge, PackedVector3Array([Vector3(EDGE_X, CrowdPlaces.FLOOR, z)]), PI / 2.0, "phone")
+
+
+func step_back() -> void:
+	_send_back(_edge)
+	_edge = null
+
+
+## Whoever waits nearest the front of the train, or a late arrival if nobody does.
+func _nearest_queuer(halt: Halt) -> Person:
+	var best: CrowdSpot = null
+	for spot in halt.near:
+		if spot.kind == CrowdSpot.Kind.QUEUE and spot.taken != null and spot.taken.does == Person.Does.REST \
+				and spot.taken != _blocker and spot.taken != _edge \
+				and (best == null or spot.door * 10 + spot.row < best.door * 10 + best.row):
+			best = spot
+	if best != null:
+		return best.taken
+	for spot in halt.near:
+		if spot.kind == CrowdSpot.Kind.QUEUE and spot.taken == null:
+			return _new_person(false, spot, halt.frame)
+	return null
+
+
+func _send_back(p: Person) -> void:
+	if p != null and p.spot != null:
+		_go(p, PackedVector3Array([p.spot.at]), p.spot.yaw, "idle")
 
 
 # --- Movement ---
