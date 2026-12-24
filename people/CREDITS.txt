@@ -1,0 +1,3 @@
+Everything in people/ was made for this game: the models, their pictures and movements
+come from the Python scripts in people/tools/ (own shapes, own patterns, no scans, no
+photographs, no downloaded files). tools/bake.py makes them, tools/pack.gd stores them.
