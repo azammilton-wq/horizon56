@@ -36,6 +36,10 @@ puddle_level={
 "type": "float",
 "value": 0.0
 }
+night_level={
+"type": "float",
+"value": 0.0
+}
 train_wind={
 "type": "float",
 "value": 0.0

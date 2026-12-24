@@ -35,7 +35,7 @@ static func save_level(new_level: int) -> bool:
 	c.set_value("metro", "level", new_level)
 	c.set_value("rendering", "renderer/rendering_method", method)
 	c.set_value("rendering", "renderer/rendering_method.mobile", method)
-	c.set_value("rendering", "lights_and_shadows/directional_shadow/size", 8192 if ultra else 2048)
+	c.set_value("rendering", "lights_and_shadows/directional_shadow/size", 4096 if ultra else 2048)
 	c.set_value("rendering", "lights_and_shadows/directional_shadow/size.mobile", 4096 if ultra else 1024)
 	c.save(FILE)
 	return ultra != is_forward_plus()
@@ -59,35 +59,29 @@ static func apply(level_now: int, env: Environment, sun: DirectionalLight3D, cam
 	env.ssao_enabled = level_now >= Level.HIGH
 	env.ssao_radius = 1.2
 	env.ssao_intensity = 1.6
-	# Covered areas need fill. ULTRA takes it from the sky and bounced light,
-	# the other levels from a flat colour that shadows make look darker on HIGH.
-	env.ambient_light_source = Environment.AMBIENT_SOURCE_SKY if ultra else Environment.AMBIENT_SOURCE_COLOR
-	env.ambient_light_energy = [0.55, 0.6, 0.8, 1.0][level_now]
+	# Covered areas need fill. It is a flat colour, because SDFGI and SSR were
+	# tried on ULTRA and washed out reds and blackened the side of the train.
+	env.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	env.ambient_light_energy = [0.55, 0.6, 0.8, 0.75][level_now]
 	env.tonemap_agx_contrast = 1.35
 
 	sun.shadow_enabled = level_now >= Level.HIGH
-	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_4_SPLITS if ultra else DirectionalLight3D.SHADOW_ORTHOGONAL
-	sun.directional_shadow_max_distance = 110.0 if ultra else 60.0
+	sun.directional_shadow_mode = DirectionalLight3D.SHADOW_PARALLEL_2_SPLITS if ultra else DirectionalLight3D.SHADOW_ORTHOGONAL
+	sun.directional_shadow_max_distance = 80.0 if ultra else 60.0
 	sun.directional_shadow_blend_splits = ultra
 	sun.light_angular_distance = 0.5 if ultra else 0.0
 
 	viewport.msaa_3d = [Viewport.MSAA_DISABLED, Viewport.MSAA_2X, Viewport.MSAA_4X, Viewport.MSAA_2X][level_now]
 	viewport.positional_shadow_atlas_size = 2048 if ultra else 0
 
-	env.sdfgi_enabled = ultra
-	env.ssr_enabled = ultra
+	env.sdfgi_enabled = false
+	env.ssr_enabled = false
 	env.ssil_enabled = ultra
 	env.volumetric_fog_enabled = ultra
 	if not ultra:
 		camera.attributes = null
 		return
 	env.glow_blend_mode = Environment.GLOW_BLEND_MODE_SOFTLIGHT
-	env.sdfgi_use_occlusion = true
-	env.sdfgi_bounce_feedback = 0.5
-	env.sdfgi_energy = 1.5
-	env.sdfgi_cascades = 4
-	env.sdfgi_min_cell_size = 0.2
-	env.ssr_max_steps = 64
 	env.volumetric_fog_density = 0.0012
 	env.volumetric_fog_albedo = Color(0.93, 0.90, 0.84)
 	env.volumetric_fog_anisotropy = 0.6
