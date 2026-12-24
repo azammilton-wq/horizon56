@@ -86,8 +86,8 @@ func _start_and_pause() -> void:
 	_check(_main.sim.speed > 3.0, "go moves the train")
 
 	_hud.horn_changed.emit(true)
-	var horn: Horn = _main.get_node("Horn")
-	_check(horn.playing, "the horn sounds")
+	var horns := _main.find_children("*", "AudioStreamPlayer", true, false).filter(func(node: Node) -> bool: return node is Horn)
+	_check(horns.size() == 1 and horns[0].playing, "the horn sounds")
 	_main.notification(Node.NOTIFICATION_APPLICATION_PAUSED)
 	_check(_main.state == Main.State.PAUSED, "going to the background pauses")
 	var held := _main.sim.position_m

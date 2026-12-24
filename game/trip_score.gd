@@ -21,7 +21,8 @@ extends RefCounted
 ## The trip gets the average of all its stops, with the same star limits. A trip
 ## with no stop made gets 0 stars. The best trip of each mode is saved.
 
-## Clock time when the doors open at the first station: a weekday morning peak.
+## Clock time when the doors open at the first station, if the player chooses no
+## other: a weekday morning peak.
 const START_CLOCK := 8 * 3600 + 10 * 60
 ## Time planned from standing at the mark to moving off again.
 const DWELL := 20.0
@@ -60,10 +61,12 @@ const PLAN_SPARE := 4.0
 const SAVE_PATH := "user://best.cfg"
 
 var mode: int
+## Clock time at the start of this trip, in seconds after midnight.
+var start_clock := START_CLOCK
 ## Seconds since the trip began.
 var time := 0.0
 ## One entry per station from the second on, in order, as they are reached:
-## index, name, due, actual, late_s, late (enough to matter), error_m, missed,
+## index, name, due, actual, clock (the start of the trip), late_s, late (enough to matter), error_m, missed,
 ## points, stars.
 var rows: Array[Dictionary] = []
 
@@ -95,8 +98,8 @@ func leave(index: int) -> float:
 	return due(index) + DWELL
 
 
-static func clock(seconds: float) -> String:
-	var s := START_CLOCK + floori(seconds)
+static func clock(seconds: float, from := START_CLOCK) -> String:
+	var s := from + floori(seconds)
 	return "%02d:%02d:%02d" % [s / 3600 % 24, s / 60 % 60, s % 60]
 
 
@@ -181,6 +184,7 @@ func _add(index: int, late: float, error_m: float, was_missed: bool, points: flo
 		"name": String(_route.stations[index].name_en),
 		"due": due(index),
 		"actual": time,
+		"clock": start_clock,
 		"late_s": late,
 		"late": late > _limits().delay_s.x,
 		"error_m": error_m,

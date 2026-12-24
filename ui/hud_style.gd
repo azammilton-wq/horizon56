@@ -131,6 +131,22 @@ static func star(ci: CanvasItem, at: Vector2, radius: float, filled: bool, ink: 
 	art(ci, "star_full" if filled else "star_empty", at, radius * ART_SCALE / 30.0, ink)
 
 
+## The train from the side, pointing along the line, about 108 units long.
+static func train(ci: CanvasItem, at: Vector2, scale: float = 1.0) -> void:
+	var body := PackedVector2Array([Vector2(-58, -24), Vector2(24, -24), Vector2(50, 7), Vector2(50, 24), Vector2(-58, 24)])
+	for i in body.size():
+		body[i] = at + body[i] * scale
+	ci.draw_colored_polygon(body, INK)
+	body.append(body[0])
+	ci.draw_polyline(body, STRIP, 5.0 * scale, true)
+	for i in 3:
+		ci.draw_rect(Rect2(at + Vector2(-46 + i * 22, -12) * scale, Vector2(15, 14) * scale), STRIP)
+	var pane := PackedVector2Array([Vector2(20, -12), Vector2(26, 2), Vector2(39, 2), Vector2(27, -12)])
+	for i in pane.size():
+		pane[i] = at + pane[i] * scale
+	ci.draw_colored_polygon(pane, STRIP)
+
+
 ## Straight lines as rectangles, which the renderer joins into one draw call.
 static func across(ci: CanvasItem, x0: float, x1: float, y: float, color: Color, width: float) -> void:
 	ci.draw_rect(Rect2(x0, y - width * 0.5, x1 - x0, width), color)

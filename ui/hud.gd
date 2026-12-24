@@ -24,6 +24,13 @@ signal mode_selected(mode: int)
 signal menu_pressed()
 ## Sent when a graphics level is chosen, after the restart notice if it needs one.
 signal graphics_selected(level: int)
+## Sent by Start on the free drive form.
+signal free_drive_selected(setup: TripSetup)
+## Sent when the hour or weather of the scored trip was changed and the form is closed.
+signal weather_selected()
+## Sent for every change on the settings form, and once more to save it.
+signal settings_changed()
+signal settings_closed()
 
 const Style := preload("res://ui/hud_style.gd")
 const HudButton := preload("res://ui/hud_button.gd")
@@ -35,8 +42,9 @@ const HudDesk := preload("res://ui/hud_desk.gd")
 const HudSheet := preload("res://ui/hud_sheet.gd")
 const HudMessage := preload("res://ui/hud_message.gd")
 const HudCredits := preload("res://ui/hud_credits.gd")
+const HudScale := preload("res://ui/hud_scale.gd")
 
-enum Screen { START, DRIVING, PAUSED, FINISHED, GRAPHICS, CREDITS }
+enum Screen { START, DRIVING, PAUSED, FINISHED, GRAPHICS, CREDITS, SETTINGS, FREE, WEATHER, ENDED }
 
 const KMH := 3.6
 const MARGIN := 18.0
@@ -49,6 +57,10 @@ const KEY_ID := -1000
 const TOLERANCE_EASY := 2.0
 const TOLERANCE_REALISTIC := 0.5
 const LEVELS := 4
+const WEATHERS := 3
+## The time of day is set in half hours.
+const HOUR_STEP := 0.5
+const VOLUME_STEPS := 10
 
 ## The easy or realistic choice, same numbers as TrainSim.Mode.
 var mode := TrainSim.Mode.EASY
@@ -57,6 +69,11 @@ var screen := Screen.START
 var trip_time := 0.0
 ## Timetable for the duty card. Without it the card shows only the time.
 var score: TripScore
+## The trip being driven. The two below are what the forms are filled in with.
+var trip := TripSetup.new()
+var scored_setup := TripSetup.new()
+var free_setup := TripSetup.new()
+var settings: GameSettings: set = _set_settings
 
 var go_button: HudButton
 var brake_button: HudButton
@@ -76,6 +93,18 @@ var credits_button: HudButton
 var resume_button: HudButton
 var restart_button: HudButton
 var menu_button: HudButton
+var free_button: HudButton
+var weather_button: HudButton
+var settings_button: HudButton
+var fps_buttons: Array[HudButton] = []
+var vibration_button: HudButton
+var volume_scales: Array[HudScale] = []
+var station_scale: HudScale
+var hour_scale: HudScale
+var weather_buttons: Array[HudButton] = []
+var easy_box: HudButton
+var realistic_box: HudButton
+var free_start_button: HudButton
 var level_buttons: Array[HudButton] = []
 var confirm_button: HudButton
 var back_button: HudButton
@@ -99,7 +128,8 @@ var _was_paused := false
 var _near_stop := false
 var _sim_notch := 0
 var _doors := TrainSim.Doors.CLOSED
-var _back_to := Screen.START
+## The screens below the open form.
+var _under: Array[Screen] = []
 var _wanted_level := -1
 
 
@@ -201,6 +231,10 @@ func _build_sheet() -> void:
 	easy_button = _row("Easy", _choose.bind(TrainSim.Mode.EASY))
 	realistic_button = _row("Realistic", _choose.bind(TrainSim.Mode.REALISTIC))
 	start_button = _row("Start", _on_start, true)
+	free_button = _row("Free drive", func() -> void: _open(Screen.FREE))
+	free_button.note = "No score, no timetable"
+	weather_button = _row("Weather", func() -> void: _open(Screen.WEATHER))
+	settings_button = _row("Settings", func() -> void: _open(Screen.SETTINGS))
 	graphics_button = _row("Graphics", func() -> void: _open(Screen.GRAPHICS))
 	credits_button = _row("Credits", func() -> void: _open(Screen.CREDITS))
 	resume_button = _row("Resume", func() -> void: pause_pressed.emit(), true)
@@ -214,9 +248,63 @@ func _build_sheet() -> void:
 		level_buttons.append(b)
 	easy_button.can_select = true
 	realistic_button.can_select = true
+	_build_settings()
+	_build_trip_forms()
 	confirm_button = _row("Close the game", _on_confirm, true)
 	back_button = _row("Back", _on_back)
+	settings = GameSettings.new()
 	_choose(_choice)
+
+
+func _build_settings() -> void:
+	for i in GameSettings.FPS_CHOICES.size():
+		var b := _row("%d FPS" % GameSettings.FPS_CHOICES[i], _on_fps.bind(i))
+		b.note = ["Cooler phone", "Smoother"][i]
+		b.can_select = true
+		b.ruled_right = i == 0
+		fps_buttons.append(b)
+	vibration_button = _row("Vibration", _on_vibration)
+	for i in GameSettings.BUSES.size():
+		var scale := _scale(["Train", "City", "Announcements", "Music"][i], VOLUME_STEPS)
+		scale.changed.connect(_on_volume.bind(i))
+		volume_scales.append(scale)
+
+
+func _build_trip_forms() -> void:
+	station_scale = _scale("Start from", 1)
+	station_scale.is_line = true
+	station_scale.changed.connect(func(at: int) -> void:
+		free_setup.start_station = at
+		_show_trip_form())
+	hour_scale = _scale("Time", roundi(24.0 / HOUR_STEP) - 1)
+	for h in range(0, 24, 3):
+		hour_scale.marks[roundi(h / HOUR_STEP)] = "%02d" % h
+	hour_scale.changed.connect(func(at: int) -> void:
+		_form_setup().hour = at * HOUR_STEP
+		_show_trip_form())
+	for i in WEATHERS:
+		var b := _row(["Clear", "Rain", "Fog"][i], func() -> void:
+			_form_setup().weather = i
+			_show_trip_form())
+		b.can_select = true
+		b.ruled_right = i < WEATHERS - 1
+		weather_buttons.append(b)
+	easy_box = _row("Easy", _on_free_mode.bind(TrainSim.Mode.EASY))
+	realistic_box = _row("Realistic", _on_free_mode.bind(TrainSim.Mode.REALISTIC))
+	easy_box.can_select = true
+	easy_box.ruled_right = true
+	realistic_box.can_select = true
+	free_start_button = _row("Start", _on_free_start, true)
+	free_setup.free_drive = true
+
+
+func _scale(text: String, last: int) -> HudScale:
+	var scale := HudScale.new()
+	scale.label = text
+	scale.last = last
+	scale.limit = last
+	_root.add_child(scale)
+	return scale
 
 
 func _control(text: String, art: String) -> HudButton:
@@ -252,8 +340,7 @@ func set_mode(new_mode: int) -> void:
 
 func update_from(sim: TrainSim, route: RouteData) -> void:
 	if _line.names.is_empty():
-		for station in route.stations:
-			_line.names.append(str(station["name_en"]))
+		show_route(route)
 	var limit := route.speed_limit_at(sim.position_m) * KMH
 	var kmh := absf(sim.speed) * KMH
 	var over := kmh > limit + 0.5
@@ -287,6 +374,19 @@ func update_from(sim: TrainSim, route: RouteData) -> void:
 	_show_clock(index if known else -1)
 
 
+## Prints the stations on the line diagram and on the free drive form.
+func show_route(route: RouteData) -> void:
+	_line.names.clear()
+	station_scale.marks.clear()
+	for station in route.stations:
+		station_scale.marks[_line.names.size()] = str(station["name_en"])
+		_line.names.append(str(station["name_en"]))
+	station_scale.last = route.stations.size() - 1
+	# Nothing to drive to from the end of the line.
+	station_scale.limit = route.stations.size() - 2
+	station_scale.queue_redraw()
+
+
 ## `stars` from 0 to 5 are printed after the text, -1 for none.
 func show_message(text: String, seconds: float = 2.5, stars: int = -1) -> void:
 	_message.present(text, seconds, stars)
@@ -297,7 +397,16 @@ func show_start() -> void:
 	_message.present("", 0.0)
 	easy_button.note = _best_text(TrainSim.Mode.EASY)
 	realistic_button.note = _best_text(TrainSim.Mode.REALISTIC)
+	weather_button.note = "%s, %s" % [scored_setup.time_text(), scored_setup.weather_text().to_lower()]
+	_sheet.time_text = scored_setup.time_text()
 	_show(Screen.START)
+
+
+## The end of a free drive, with no marks. `driven_m` is the distance covered.
+func show_ended(driven_m: float) -> void:
+	_message.present("", 0.0)
+	_sheet.held_text = "%s, %s. You drove %.1f km" % [_line.station_text, _desk.now_text.left(5), driven_m / 1000.0]
+	_show(Screen.ENDED)
 
 
 func show_paused(on: bool) -> void:
@@ -319,7 +428,7 @@ func show_finished(stops: Array, summary: Dictionary = {}) -> void:
 func show_level(level: int) -> void:
 	for i in level_buttons.size():
 		level_buttons[i].selected = i == level
-	graphics_button.note = GraphicsQuality.NAMES[level]
+	graphics_button.value = GraphicsQuality.NAMES[level]
 
 
 ## Lets go of every held control. Called on pause, focus loss and screen changes.
@@ -328,6 +437,8 @@ func release_all() -> void:
 		b.let_go()
 	lever.let_go()
 	_credits.let_go()
+	for scale in _scales():
+		scale.let_go()
 	# Fingers still on the glass keep belonging to the Hud but do nothing.
 	for id: int in _owners.keys():
 		_owners[id] = null
@@ -353,7 +464,7 @@ static func format_distance(m: float) -> String:
 
 ## Back button of the phone. Returns true when a sheet over another was closed.
 func go_back() -> bool:
-	if screen != Screen.GRAPHICS and screen != Screen.CREDITS:
+	if _under.is_empty():
 		return false
 	_on_back()
 	return true
@@ -386,6 +497,10 @@ func _notification(what: int) -> void:
 
 
 func _show(new_screen: Screen) -> void:
+	if new_screen <= Screen.FINISHED or new_screen == Screen.ENDED:
+		_under.clear()
+	if screen == Screen.SETTINGS and new_screen != Screen.SETTINGS:
+		settings_closed.emit()
 	screen = new_screen
 	release_all()
 	_wanted_level = -1
@@ -398,33 +513,119 @@ func _refresh_screen() -> void:
 	_sheet.visible = screen != Screen.DRIVING
 	_credits.visible = screen == Screen.CREDITS
 	_sheet.screen = int(screen) as HudSheet.Kind
-	var menu := menu_pressed.get_connections().size() > 0
-	easy_button.visible = screen == Screen.START
-	realistic_button.visible = screen == Screen.START
-	start_button.visible = screen == Screen.START
-	credits_button.visible = screen == Screen.START
-	graphics_button.visible = screen == Screen.START or screen == Screen.PAUSED
+	var start := screen == Screen.START
+	var free := trip.free_drive
+	easy_button.visible = start
+	realistic_button.visible = start
+	start_button.visible = start
+	free_button.visible = start
+	weather_button.visible = start
+	settings_button.visible = start or screen == Screen.PAUSED
 	resume_button.visible = screen == Screen.PAUSED
-	restart_button.visible = screen == Screen.PAUSED or screen == Screen.FINISHED
-	restart_button.look = HudButton.Look.SOLID if screen == Screen.FINISHED else HudButton.Look.ROW
-	menu_button.visible = menu and restart_button.visible
+	restart_button.visible = screen == Screen.PAUSED or screen == Screen.FINISHED or screen == Screen.ENDED
+	restart_button.look = HudButton.Look.ROW if screen == Screen.PAUSED else HudButton.Look.SOLID
+	restart_button.label = "Drive again" if screen == Screen.ENDED else "Start again"
+	menu_button.visible = menu_pressed.get_connections().size() > 0 and restart_button.visible
+	menu_button.label = "Start screen" if screen == Screen.ENDED else "End the drive" if free else "Change mode"
+	graphics_button.visible = screen == Screen.SETTINGS
+	credits_button.visible = screen == Screen.SETTINGS
+	vibration_button.visible = screen == Screen.SETTINGS
+	for b in fps_buttons:
+		b.visible = screen == Screen.SETTINGS
+	for scale in volume_scales:
+		scale.visible = screen == Screen.SETTINGS
+	station_scale.visible = screen == Screen.FREE
+	easy_box.visible = screen == Screen.FREE
+	realistic_box.visible = screen == Screen.FREE
+	free_start_button.visible = screen == Screen.FREE
+	hour_scale.visible = screen == Screen.FREE or screen == Screen.WEATHER
+	for b in weather_buttons:
+		b.visible = hour_scale.visible
+	if hour_scale.visible:
+		_show_trip_form()
 	for b in level_buttons:
 		b.visible = screen == Screen.GRAPHICS and _wanted_level < 0
 	confirm_button.visible = screen == Screen.GRAPHICS and _wanted_level >= 0
-	back_button.visible = screen == Screen.GRAPHICS or screen == Screen.CREDITS
+	back_button.visible = not _under.is_empty()
 	_layout()
 
 
 func _open(new_screen: Screen) -> void:
-	_back_to = screen
+	_under.append(screen)
 	_show(new_screen)
 
 
 func _on_back() -> void:
 	if screen == Screen.GRAPHICS and _wanted_level >= 0:
 		_show(Screen.GRAPHICS)
+		return
+	var left := screen
+	var to: Screen = _under.pop_back() if not _under.is_empty() else Screen.START
+	if to == Screen.START:
+		show_start()
 	else:
-		_show(_back_to)
+		_show(to)
+	if left == Screen.WEATHER:
+		weather_selected.emit()
+
+
+# --- Settings ---
+
+func _set_settings(new_settings: GameSettings) -> void:
+	settings = new_settings
+	for i in fps_buttons.size():
+		fps_buttons[i].selected = GameSettings.FPS_CHOICES[i] == settings.fps
+	vibration_button.value = "On" if settings.vibration else "Off"
+	for i in volume_scales.size():
+		var volume := settings.volumes[GameSettings.BUSES[i]]
+		volume_scales[i].step = roundi(volume * VOLUME_STEPS)
+		volume_scales[i].value_text = "Off" if volume_scales[i].step == 0 else str(volume_scales[i].step)
+
+
+func _on_fps(i: int) -> void:
+	settings.fps = GameSettings.FPS_CHOICES[i]
+	settings = settings
+	settings_changed.emit()
+
+
+func _on_vibration() -> void:
+	settings.vibration = not settings.vibration
+	settings = settings
+	settings_changed.emit()
+	GameSettings.vibrate(40)
+
+
+func _on_volume(step: int, i: int) -> void:
+	settings.volumes[GameSettings.BUSES[i]] = step / float(VOLUME_STEPS)
+	settings = settings
+	settings_changed.emit()
+
+
+# --- The free drive and weather forms ---
+
+func _form_setup() -> TripSetup:
+	return free_setup if screen == Screen.FREE else scored_setup
+
+
+func _show_trip_form() -> void:
+	var setup := _form_setup()
+	station_scale.step = setup.start_station
+	station_scale.value_text = station_scale.marks.get(setup.start_station, "")
+	hour_scale.step = clampi(roundi(setup.hour / HOUR_STEP), 0, hour_scale.last)
+	hour_scale.value_text = setup.time_text()
+	for i in WEATHERS:
+		weather_buttons[i].selected = i == setup.weather
+	easy_box.selected = setup.mode == TrainSim.Mode.EASY
+	realistic_box.selected = setup.mode == TrainSim.Mode.REALISTIC
+
+
+func _on_free_mode(new_mode: int) -> void:
+	free_setup.mode = new_mode
+	_show_trip_form()
+
+
+func _on_free_start() -> void:
+	free_drive_selected.emit(free_setup.copy())
 
 
 func _on_level(level: int) -> void:
@@ -477,13 +678,17 @@ func _apply_mode() -> void:
 
 
 func _show_clock(index: int) -> void:
-	var now := score.time if score != null else trip_time
-	_desk.now_text = TripScore.clock(now)
-	_sheet.held_text = "%s %s, %s" % ["At" if _doors != TrainSim.Doors.CLOSED else "On the way to", _line.station_text, _desk.now_text]
+	var from := score.start_clock if score != null else trip.start_clock()
+	_desk.now_text = TripScore.clock(score.time if score != null else trip_time, from)
+	if screen == Screen.DRIVING:
+		_sheet.held_text = "%s %s, %s" % ["At" if _doors != TrainSim.Doors.CLOSED else "On the way to", _line.station_text, _desk.now_text]
 	var standing := _doors != TrainSim.Doors.CLOSED
 	_desk.due_label = "Leave" if standing else "Due"
 	if score != null and index >= 0:
-		_desk.due_text = TripScore.clock(score.leave(index) if standing else score.due(index))
+		_desk.due_text = TripScore.clock(score.leave(index) if standing else score.due(index), from)
+	elif trip.free_drive:
+		_desk.due_label = "Weather"
+		_desk.due_text = trip.weather_text()
 	else:
 		_desk.due_text = "--:--:--"
 
@@ -516,9 +721,17 @@ func _lower_limit_ahead(sim: TrainSim, route: RouteData, limit: float) -> float:
 
 func _buttons() -> Array[HudButton]:
 	var out: Array[HudButton] = [go_button, brake_button, doors_button, close_button, horn_button, emergency_button,
-			camera_button, pause_button, easy_button, realistic_button, start_button, graphics_button, credits_button,
-			resume_button, restart_button, menu_button, confirm_button, back_button]
+			camera_button, pause_button, easy_button, realistic_button, start_button, free_button, weather_button,
+			settings_button, graphics_button, credits_button, vibration_button, easy_box, realistic_box, free_start_button, resume_button, restart_button, menu_button, confirm_button, back_button]
 	out.append_array(level_buttons)
+	out.append_array(fps_buttons)
+	out.append_array(weather_buttons)
+	return out
+
+
+func _scales() -> Array[HudScale]:
+	var out: Array[HudScale] = [station_scale, hour_scale]
+	out.append_array(volume_scales)
 	return out
 
 
@@ -636,21 +849,19 @@ func _layout_forms(view: Vector2, s: Rect2) -> void:
 			_place(easy_button, Rect2(x, y, w, row))
 			_place(realistic_button, Rect2(x, y + row, w, row))
 			_place(start_button, Rect2(x, y + row * 2.0, w, row))
-			var small := Rect2(s.end.x - 250.0, s.end.y - row * 2.0, 250.0, row)
-			_sheet.side = Rect2(small.position, Vector2(small.size.x, row * 2.0))
-			_place(graphics_button, small)
-			_place(credits_button, Rect2(small.position + Vector2(0, row), small.size))
-		Screen.PAUSED:
+			_sheet.side = Rect2(s.end.x - 270.0, s.end.y - row * 3.0, 270.0, row * 3.0)
+			_place_rows([free_button, weather_button, settings_button], _sheet.side.position, _sheet.side.size.x)
+		Screen.PAUSED, Screen.ENDED:
 			var w := 460.0
 			var rows: Array[HudButton] = [resume_button, restart_button]
+			if screen == Screen.ENDED:
+				rows = [restart_button]
 			if menu_button.visible:
 				rows.append(menu_button)
-			rows.append(graphics_button)
-			var h := 92.0 + row * rows.size()
-			var at := Vector2(s.get_center().x - w * 0.5, s.get_center().y - h * 0.5)
-			_sheet.paper = Rect2(at, Vector2(w, h))
-			for i in rows.size():
-				_place(rows[i], Rect2(at.x, at.y + 92.0 + i * row, w, row))
+			if screen == Screen.PAUSED:
+				rows.append(settings_button)
+			_sheet.paper = _centred(s, w, 92.0 + row * rows.size())
+			_place_rows(rows, _sheet.paper.position + Vector2(0, 92), w)
 		Screen.FINISHED:
 			var side := 270.0
 			var w := minf(s.size.x - side - 24.0, 1000.0)
@@ -660,17 +871,46 @@ func _layout_forms(view: Vector2, s: Rect2) -> void:
 			if menu_button.visible:
 				rows.append(menu_button)
 			_sheet.side = Rect2(x + w + 24.0, s.end.y - row * rows.size(), side, row * rows.size())
-			for i in rows.size():
-				_place(rows[i], Rect2(_sheet.side.position + Vector2(0, i * row), Vector2(side, row)))
+			_place_rows(rows, _sheet.side.position, side)
 		Screen.GRAPHICS:
 			var w := 640.0
-			var h := 84.0 + row * (LEVELS + 1)
-			var at := Vector2(s.get_center().x - w * 0.5, s.get_center().y - h * 0.5)
-			_sheet.paper = Rect2(at, Vector2(w, h))
-			for i in LEVELS:
-				_place(level_buttons[i], Rect2(at.x, at.y + 84.0 + i * row, w, row))
+			_sheet.paper = _centred(s, w, 84.0 + row * (LEVELS + 1))
+			var at := _sheet.paper.position
+			_place_rows(level_buttons, at + Vector2(0, 84), w)
 			_place(confirm_button, Rect2(at.x, at.y + 84.0 + (LEVELS - 1) * row, w, row))
 			_place(back_button, Rect2(at.x, at.y + 84.0 + LEVELS * row, w, row))
+		Screen.SETTINGS:
+			_sheet.paper = _centred(s, minf(s.size.x, 1120.0), 84.0 + row * 5.0)
+			var half := _sheet.paper.size.x * 0.5
+			var at := _sheet.paper.position + Vector2(0, 84)
+			_place(graphics_button, Rect2(at, Vector2(half, row)))
+			_place_boxes(fps_buttons, Rect2(at.x, at.y + row, half, row))
+			_place(vibration_button, Rect2(at.x, at.y + row * 2.0, half, row))
+			_place(credits_button, Rect2(at.x, at.y + row * 3.0, half, row))
+			for i in volume_scales.size():
+				_place(volume_scales[i], Rect2(at.x + half, at.y + row * i, half, row))
+			_place(back_button, Rect2(at.x, at.y + row * 4.0, half * 2.0, row))
+		Screen.FREE:
+			var line_h := 136.0
+			_sheet.paper = _centred(s, minf(s.size.x, 1120.0), 84.0 + line_h + row * 3.0)
+			var w := _sheet.paper.size.x
+			var at := _sheet.paper.position + Vector2(0, 84)
+			_place(station_scale, Rect2(at, Vector2(w, line_h)))
+			at.y += line_h
+			_place(hour_scale, Rect2(at, Vector2(w, row)))
+			var split := w * 0.58
+			_place_boxes(weather_buttons, Rect2(at.x, at.y + row, split, row))
+			_place_boxes([easy_box, realistic_box], Rect2(at.x + split, at.y + row, w - split, row))
+			_sheet.split = Rect2(at.x + split, at.y + row, 0, row)
+			_place(back_button, Rect2(at.x, at.y + row * 2.0, split, row))
+			_place(free_start_button, Rect2(at.x + split, at.y + row * 2.0, w - split, row))
+		Screen.WEATHER:
+			var w := 760.0
+			_sheet.paper = _centred(s, w, 84.0 + row * 3.0)
+			var at := _sheet.paper.position + Vector2(0, 84)
+			_place(hour_scale, Rect2(at, Vector2(w, row)))
+			_place_boxes(weather_buttons, Rect2(at.x, at.y + row, w, row))
+			_place(back_button, Rect2(at.x, at.y + row * 2.0, w, row))
 		Screen.CREDITS:
 			var w := minf(s.size.x, 1100.0)
 			var paper := Rect2(s.get_center().x - w * 0.5, s.position.y, w, s.size.y)
@@ -678,6 +918,21 @@ func _layout_forms(view: Vector2, s: Rect2) -> void:
 			_place(_credits, Rect2(paper.position + Vector2(0, 84), Vector2(w, paper.size.y - 84.0 - row)))
 			_place(back_button, Rect2(paper.position.x, paper.end.y - row, w, row))
 	_sheet.queue_redraw()
+
+
+func _centred(s: Rect2, w: float, h: float) -> Rect2:
+	return Rect2(s.get_center() - Vector2(w, h) * 0.5, Vector2(w, h))
+
+
+func _place_rows(rows: Array[HudButton], at: Vector2, w: float) -> void:
+	for i in rows.size():
+		_place(rows[i], Rect2(at.x, at.y + i * Style.MIN_TOUCH, w, Style.MIN_TOUCH))
+
+
+func _place_boxes(boxes: Array[HudButton], r: Rect2) -> void:
+	var w := r.size.x / boxes.size()
+	for i in boxes.size():
+		_place(boxes[i], Rect2(r.position.x + i * w, r.position.y, w, r.size.y))
 
 
 # --- Touch, mouse and keys -------------------------------------------------
@@ -750,6 +1005,9 @@ func _control_at(point: Vector2) -> Control:
 	for b in _buttons():
 		if b.hit(point):
 			return b
+	for scale in _scales():
+		if scale.hit(point):
+			return scale
 	if _credits.hit(point):
 		return _credits
 	return null
@@ -796,7 +1054,8 @@ func _key(event: InputEventKey) -> bool:
 			match screen:
 				Screen.START: return _press_key(id, start_button)
 				Screen.PAUSED: return _press_key(id, resume_button)
-				Screen.FINISHED: return _press_key(id, restart_button)
+				Screen.FREE: return _press_key(id, free_start_button)
+				Screen.FINISHED, Screen.ENDED: return _press_key(id, restart_button)
 	return false
 
 

@@ -48,6 +48,10 @@ var selected := false: set = _set_selected
 ## One of several to choose from, so there is room for the pointer.
 var can_select := false
 var font_size := 30
+## Printed at the right-hand end of the row, like a figure in a form.
+var value := "": set = _set_value
+## A rule at the right-hand side, between boxes that stand next to each other.
+var ruled_right := false
 
 var _inside := {}
 var _held := 0.0
@@ -137,7 +141,7 @@ func _process(delta: float) -> void:
 	if _held >= hold_time and not _done:
 		_done = true
 		set_process(false)
-		Input.vibrate_handheld(40)
+		GameSettings.vibrate(40)
 		fired.emit()
 
 
@@ -154,6 +158,12 @@ func _set_plate_text(v: String) -> void:
 func _set_note(v: String) -> void:
 	if v != note:
 		note = v
+		queue_redraw()
+
+
+func _set_value(v: String) -> void:
+	if v != value:
+		value = v
 		queue_redraw()
 
 
@@ -205,6 +215,10 @@ func _draw_row() -> void:
 		var c := Vector2(28, size.y * 0.5)
 		draw_colored_polygon(PackedVector2Array([c + Vector2(-9, -13), c + Vector2(12, 0), c + Vector2(-9, 13)]), Style.METRO_GREEN)
 	Style.across(self, 0, size.x, size.y - 1, Style.RULE, 2.0)
+	if ruled_right:
+		Style.down(self, size.x - 1, 0, size.y, Style.RULE, 2.0)
+	if value != "":
+		Style.text(self, Rect2(size.x * 0.5, 0, size.x * 0.5 - 24, size.y), value, font_size - 4, Style.METRO_GREEN, HORIZONTAL_ALIGNMENT_RIGHT, Style.heavy())
 	var x := 56.0 if can_select else 24.0
 	if note == "":
 		Style.text(self, Rect2(x, 0, size.x - x - 16, size.y), label, font_size, ink, HORIZONTAL_ALIGNMENT_LEFT)

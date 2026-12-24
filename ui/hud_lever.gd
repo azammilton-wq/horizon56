@@ -125,7 +125,7 @@ func _anchor(y: float) -> void:
 
 func _pick(n: int) -> void:
 	notch = n
-	Input.vibrate_handheld(40 if n == EMERGENCY or n == 0 else 15)
+	GameSettings.vibrate(40 if n == EMERGENCY or n == 0 else 15)
 	queue_redraw()
 	notch_selected.emit(n)
 

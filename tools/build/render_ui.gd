@@ -21,13 +21,21 @@ func _run() -> void:
 		await process_frame
 	await RenderingServer.frame_post_draw
 	root.get_texture().get_image().save_png("%s/ui_00_loading.png" % _out)
+	var half := false
 	while not _main.is_ready_to_play():
 		await process_frame
+		for page: Loading in _main.get_children().filter(func(node: Node) -> bool: return node is Loading):
+			if not half and page.progress() > 0.7:
+				half = true
+				await RenderingServer.frame_post_draw
+				root.get_texture().get_image().save_png("%s/ui_00_loading_later.png" % _out)
 	_main.set_process(false)
 	_hud = _main.get_node("Hud")
 	_main._refresh(1.0)
 	_hud._message.set_process(false)
 	await _save("ui_01_start")
+	_hud._open(Hud.Screen.SETTINGS)
+	await _save("ui_06_settings")
 	_hud._open(Hud.Screen.GRAPHICS)
 	await _save("ui_02_graphics")
 	_hud._on_level(GraphicsQuality.Level.ULTRA)
@@ -37,6 +45,16 @@ func _run() -> void:
 	await _save("ui_04_credits")
 	_hud._credits._scroll_by(900.0)
 	await _save("ui_05_credits_more")
+	_hud._show(Hud.Screen.START)
+	_hud._open(Hud.Screen.WEATHER)
+	await _save("ui_07_weather")
+	_hud._show(Hud.Screen.START)
+	_hud.free_setup.start_station = 3
+	_hud.free_setup.hour = 17.5
+	_hud.free_setup.weather = TripSetup.Weather.FOG
+	_hud._open(Hud.Screen.FREE)
+	await _save("ui_08_free_drive")
+	_hud._show(Hud.Screen.START)
 
 	for mode: int in [TrainSim.Mode.EASY, TrainSim.Mode.REALISTIC]:
 		var name_: String = ["easy", "realistic"][mode]
@@ -73,6 +91,19 @@ func _run() -> void:
 			_main.pause()
 			await _save("ui_15_pause")
 			_main.resume()
+	_hud.free_setup.weather = TripSetup.Weather.CLEAR
+	_hud.free_drive_selected.emit(_hud.free_setup.copy())
+	while not _main.is_ready_to_play():
+		await process_frame
+	_step(1.0)
+	_hud.show_message("", 0.0)
+	await _save("ui_16_free_station")
+	_main.pause()
+	await _save("ui_17_free_pause")
+	_main.resume()
+	_hud.show_ended(6240.0)
+	await _save("ui_18_free_ended")
+	_hud.trip = TripSetup.new()
 	var score := TripScore.new(_main.route, TrainSim.Mode.EASY)
 	var errors: Array[float] = [0.2, -0.4, 1.3, 0.1, 0.0, 0.7, -0.2, 0.3]
 	for i in range(1, 9):

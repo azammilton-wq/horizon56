@@ -7,7 +7,7 @@ const Style := preload("res://ui/hud_style.gd")
 const INK_MASK := preload("res://ui/art/ink.png")
 
 ## Same numbers as Hud.Screen.
-enum Kind { START, DRIVING, PAUSED, FINISHED, GRAPHICS, CREDITS }
+enum Kind { START, DRIVING, PAUSED, FINISHED, GRAPHICS, CREDITS, SETTINGS, FREE, WEATHER, ENDED }
 
 const STAMP_SHADER := "shader_type canvas_item;
 uniform sampler2D ink : repeat_enable;
@@ -23,6 +23,10 @@ var paper := Rect2()
 var side := Rect2()
 var stops: Array = []
 var summary := {}
+## Upright rule between the two groups of boxes on the free drive form.
+var split := Rect2()
+## Departure time on the start screen.
+var time_text := "08:10"
 var held_text := ""
 var mode_name := ""
 ## Restart notice on the graphics form.
@@ -56,7 +60,20 @@ func _draw() -> void:
 	_stamp.visible = screen == Kind.FINISHED and not summary.is_empty()
 	match screen:
 		Kind.START: _draw_start()
-		Kind.PAUSED: _draw_pause()
+		Kind.PAUSED: _draw_note("Train held")
+		Kind.ENDED: _draw_note("End of the drive")
+		Kind.SETTINGS:
+			_sheet(paper)
+			_heading(paper, "Settings", 84.0)
+			Style.text(self, Rect2(paper.get_center().x + 24, paper.position.y, 300, 81), "Volume", 26, Style.INK_SOFT, HORIZONTAL_ALIGNMENT_LEFT, Style.regular())
+			Style.down(self, paper.get_center().x, paper.position.y + 84, paper.end.y - Style.MIN_TOUCH, Style.INK, 3.0)
+		Kind.FREE:
+			_sheet(paper)
+			_heading(paper, "Free drive", 84.0, "No score, no timetable")
+			Style.down(self, split.position.x, split.position.y, split.end.y, Style.INK, 3.0)
+		Kind.WEATHER:
+			_sheet(paper)
+			_heading(paper, "Time and weather", 84.0)
 		Kind.FINISHED: _draw_trip_sheet()
 		Kind.GRAPHICS: _draw_graphics()
 		Kind.CREDITS:
@@ -98,14 +115,14 @@ func _draw_start() -> void:
 
 	_sheet(paper)
 	Style.text(self, Rect2(paper.position.x + 24, paper.position.y, paper.size.x - 48, 44), "Departures", 24, Style.INK, HORIZONTAL_ALIGNMENT_LEFT, Style.heavy())
-	Style.text(self, Rect2(paper.position.x + 24, paper.position.y, paper.size.x - 48, 44), "08:10", 24, Style.INK, HORIZONTAL_ALIGNMENT_RIGHT)
+	Style.text(self, Rect2(paper.position.x + 24, paper.position.y, paper.size.x - 48, 44), time_text, 24, Style.INK, HORIZONTAL_ALIGNMENT_RIGHT)
 	draw_rect(Rect2(paper.position.x, paper.position.y + 41, paper.size.x, 3), Style.INK)
 	_sheet(side)
 
 
-func _draw_pause() -> void:
+func _draw_note(title: String) -> void:
 	_sheet(paper)
-	Style.text(self, Rect2(paper.position.x + 24, paper.position.y + 10, paper.size.x - 48, 40), "Train held", 34, Style.INK, HORIZONTAL_ALIGNMENT_LEFT, Style.heavy())
+	Style.text(self, Rect2(paper.position.x + 24, paper.position.y + 10, paper.size.x - 48, 40), title, 34, Style.INK, HORIZONTAL_ALIGNMENT_LEFT, Style.heavy())
 	Style.text(self, Rect2(paper.position.x + 24, paper.position.y + 50, paper.size.x - 48, 30), held_text, 22, Style.INK_SOFT, HORIZONTAL_ALIGNMENT_LEFT, Style.regular())
 	draw_rect(Rect2(paper.position.x, paper.position.y + 89, paper.size.x, 3), Style.INK)
 
@@ -167,8 +184,8 @@ func _draw_stop(stop: Dictionary, y: float, h: float) -> void:
 	Style.text(self, Rect2(p.position.x + 24, y, p.size.x * 0.3, h), str(stop.get("name", "")), size_, Style.INK, HORIZONTAL_ALIGNMENT_LEFT)
 	var late: bool = stop.get("late", false)
 	var cells := {
-		"Due": TripScore.clock(stop.due) if stop.has("due") else "",
-		"Arrived": "" if missed or not stop.has("actual") else TripScore.clock(stop.actual),
+		"Due": TripScore.clock(stop.due, stop.get("clock", TripScore.START_CLOCK)) if stop.has("due") else "",
+		"Arrived": "" if missed or not stop.has("actual") else TripScore.clock(stop.actual, stop.get("clock", TripScore.START_CLOCK)),
 		"Stop": stop_text(stop),
 	}
 	for title: String in cells:

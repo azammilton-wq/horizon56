@@ -92,6 +92,8 @@ func _initialize() -> void:
 	test_update()
 	test_formats()
 	test_graphics()
+	test_settings()
+	test_trip_forms()
 	await process_frame
 	await test_credits()
 	await test_layouts()
@@ -371,8 +373,8 @@ func test_graphics() -> void:
 	hud.graphics_selected.connect(func(level: int) -> void: log_.append("graphics %d" % level))
 	hud.show_start()
 	hud.show_level(GraphicsQuality.Level.LOW)
-	touch(0, mid(hud.graphics_button), true)
-	touch(0, mid(hud.graphics_button), false)
+	tap(hud.settings_button)
+	tap(hud.graphics_button)
 	check(hud.screen == Hud.Screen.GRAPHICS and hud.level_buttons[0].selected, "the graphics form marks the level in use")
 	touch(0, mid(hud.level_buttons[2]), true)
 	touch(0, mid(hud.level_buttons[2]), false)
@@ -389,13 +391,88 @@ func test_graphics() -> void:
 	check(took() == ["graphics 3"], "Ultra is chosen after the notice")
 	hud.go_back()
 	hud.go_back()
-	check(hud.screen == Hud.Screen.START and not hud.go_back(), "the phone's back button closes the notice, then the form")
+	check(hud.screen == Hud.Screen.SETTINGS, "the phone's back button closes the notice, then the form")
+	hud.go_back()
+	check(hud.screen == Hud.Screen.START and not hud.go_back(), "then the settings")
+	hud.show_paused(true)
+	tap(hud.settings_button)
+	check(hud.screen == Hud.Screen.SETTINGS, "settings open from pause")
+	tap(hud.back_button)
+	check(hud.screen == Hud.Screen.PAUSED and not hud.go_back(), "and go back to pause")
+	took()
+
+
+func tap(c: Control) -> void:
+	touch(0, mid(c), true)
+	touch(0, mid(c), false)
+
+
+func test_settings() -> void:
+	var saved := [0]
+	hud.settings_changed.connect(func() -> void: log_.append("changed"))
+	hud.settings_closed.connect(func() -> void: saved[0] += 1)
+	hud.settings = GameSettings.new()
+	hud.show_start()
+	tap(hud.settings_button)
+	tap(hud.fps_buttons[0])
+	check(hud.settings.fps == 30 and hud.fps_buttons[0].selected and not hud.fps_buttons[1].selected and took() == ["changed"], "30 FPS can be chosen")
+	tap(hud.fps_buttons[1])
+	check(hud.settings.fps == 60, "and 60 FPS")
+	var was := hud.settings.vibration
+	tap(hud.vibration_button)
+	check(hud.settings.vibration != was, "vibration switches")
+	took()
+	for i in 4:
+		var scale := hud.volume_scales[i]
+		var y := mid(scale).y
+		touch(0, Vector2(scale.global_position.x + scale.x_of(3), y), true)
+		drag(0, Vector2(scale.global_position.x + scale.x_of(0) - 20.0, y + 300.0))
+		check(hud.settings.volumes[GameSettings.BUSES[i]] == 0.0 and scale.value_text == "Off", "%s goes down to off" % scale.label)
+		drag(0, Vector2(scale.global_position.x + scale.x_of(10), y))
+		touch(0, Vector2(scale.global_position.x + scale.x_of(10), y), false)
+		check(hud.settings.volumes[GameSettings.BUSES[i]] == 1.0 and scale.value_text == "10", "%s goes up to 10" % scale.label)
+	check(saved[0] == 0, "nothing is saved before the form is closed")
+	tap(hud.back_button)
+	check(saved[0] == 1, "closing the form saves")
+	took()
+
+
+func test_trip_forms() -> void:
+	var chosen: Array[TripSetup] = []
+	hud.free_drive_selected.connect(func(setup: TripSetup) -> void: chosen.append(setup))
+	hud.weather_selected.connect(func() -> void: log_.append("weather"))
+	hud.show_route(RouteData.load_default())
+	hud.show_start()
+	tap(hud.weather_button)
+	tap(hud.weather_buttons[TripSetup.Weather.RAIN])
+	touch(0, hud.hour_scale.global_position + Vector2(hud.hour_scale.x_of(37), 60), true)
+	touch(0, hud.hour_scale.global_position + Vector2(hud.hour_scale.x_of(37), 60), false)
+	tap(hud.back_button)
+	check(took() == ["weather"] and hud.scored_setup.weather == TripSetup.Weather.RAIN and hud.scored_setup.hour == 18.5, "hour and weather of the scored trip")
+	check(hud.weather_button.note == "18:30, rain" and hud._sheet.time_text == "18:30", "the start screen shows them")
+	check(hud.free_setup.weather == TripSetup.Weather.CLEAR, "the free drive keeps its own")
+	hud.scored_setup = TripSetup.new()
+
+	tap(hud.free_button)
+	touch(0, hud.station_scale.global_position + Vector2(hud.station_scale.x_of(8), 60), true)
+	check(hud.free_setup.start_station == 7, "a drive cannot start at the end of the line")
+	drag(0, hud.station_scale.global_position + Vector2(hud.station_scale.x_of(4), 60))
+	touch(0, hud.station_scale.global_position + Vector2(hud.station_scale.x_of(4), 60), false)
+	tap(hud.weather_buttons[TripSetup.Weather.FOG])
+	tap(hud.realistic_box)
+	tap(hud.free_start_button)
+	check(chosen.size() == 1 and chosen[0].free_drive and chosen[0].start_station == 4 and chosen[0].weather == TripSetup.Weather.FOG
+			and chosen[0].mode == TrainSim.Mode.REALISTIC, "Start sends what the free drive form shows")
+	hud.go_back()
+	check(hud.screen == Hud.Screen.START, "back from the free drive form")
+	took()
 
 
 func test_credits() -> void:
-	touch(0, mid(hud.credits_button), true)
-	touch(0, mid(hud.credits_button), false)
-	check(hud.screen == Hud.Screen.CREDITS, "credits open from the start screen")
+	hud.show_start()
+	tap(hud.settings_button)
+	tap(hud.credits_button)
+	check(hud.screen == Hud.Screen.CREDITS, "credits open from the settings")
 	var text := hud._credits.credits_text()
 	for words: String in ["OpenStreetMap contributors", "Open Database License", "Overpass Project Authors", "SIL OPEN FONT LICENSE", "Godot Engine contributors", "FreeType", "zlib"]:
 		check(text.contains(words), "credits name " + words)
@@ -406,6 +483,7 @@ func test_credits() -> void:
 	drag(0, p + Vector2(0, -200))
 	touch(0, p + Vector2(0, -200), false)
 	check(hud._credits.scroll > 150.0, "a finger scrolls the credits")
+	hud.go_back()
 	hud.go_back()
 	check(hud.screen == Hud.Screen.START, "back from the credits")
 
@@ -429,6 +507,12 @@ func test_layouts() -> void:
 			_inspect("pause", safe, problems)
 			hud.show_finished([])
 			_inspect("finish", safe, problems)
+			hud.show_ended(1000.0)
+			_inspect("ended", safe, problems)
+			for form: Hud.Screen in [Hud.Screen.SETTINGS, Hud.Screen.FREE, Hud.Screen.WEATHER]:
+				hud.show_start()
+				hud._open(form)
+				_inspect(["settings", "free drive", "weather"][form - Hud.Screen.SETTINGS], safe, problems)
 			hud._open(Hud.Screen.GRAPHICS)
 			_inspect("graphics", safe, problems)
 			hud._on_level(3)
@@ -448,6 +532,12 @@ func _inspect(name_: String, safe: Rect2, problems: Array[String]) -> void:
 			names.append(b.label)
 			if minf(b.size.x, b.size.y) < 103.9:
 				problems.append("%s: %s too small" % [name_, b.label])
+	for scale in hud._scales():
+		if scale.is_visible_in_tree():
+			rects.append(scale.get_global_rect())
+			names.append(scale.label)
+			if minf(scale.size.x, scale.size.y) < 103.9:
+				problems.append("%s: %s too small" % [name_, scale.label])
 	if hud.lever.is_visible_in_tree():
 		rects.append(hud.lever.get_global_rect())
 		names.append("lever")

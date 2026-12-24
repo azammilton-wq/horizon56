@@ -6,7 +6,7 @@ const Style := preload("res://ui/hud_style.gd")
 const LINE := 28.0
 const SIZE := 19
 const PAD := 28.0
-const TITLES := {"city": "City", "track": "Track and stations", "train": "Train", "ui": "Display", "data": "Route data", "fx": "Effects"}
+const TITLES := {"city": "City", "track": "Track and stations", "train": "Train", "ui": "Display", "data": "Route data", "fx": "Effects", "audio": "Sound"}
 
 var scroll := 0.0
 
