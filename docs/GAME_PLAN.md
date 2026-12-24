@@ -144,6 +144,22 @@ Done when a player can take a train from the depot to Agargaon in realistic mode
 
 Done when the full trip runs three times in a row on the Huawei without a crash.
 
+### Phase 6: more lines
+
+Added by the owner on 24 December 2026. One line at a time, starting with Line 5, after the speed work of Phase 5.
+
+| Line | Route | Map source |
+|---|---|---|
+| 6 | Uttara North to Agargaon as built, then Agargaon to Motijheel | OpenStreetMap track |
+| 5 North | Hemayetpur, Gabtoli, Mirpur 10, Banani, Gulshan 2, Bhatara (14 stations) | OpenStreetMap track under construction, relation 22366340 |
+| 1 | Airport, Badda, Rampura, Kamalapur, and the Purbachal branch | Published station lists, drawn along real roads |
+| 2 | Gabtoli, Mohammadpur, Old Dhaka, Kamalapur, Demra, Tarabo | Latest government proposal, details ours |
+| 4 | Kamalapur to Madanpur, about 16 km | Latest government proposal, details ours |
+| 3 | Gazipur, Tongi, Uttara, Airport | Our own line along real roads |
+| 7 | Basila, Lalbagh, Sadarghat, Postagola | Our own line along real roads |
+
+New work: tunnels and underground stations, a colour for each line, interchanges, a line choice. Distances are shortened as on Line 6. The owner sees each station list before it is built, because published names differ between sources.
+
 ## 7. Risks
 
 | Risk | What we do |
