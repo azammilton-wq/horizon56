@@ -124,12 +124,13 @@ Done when crowds, sound and every weather type run at 30 FPS on the Huawei.
 
 ### Phase 4: realistic mode
 
+Three agents, at the owner's request.
+
 | Agent | Work |
 |---|---|
-| 1 | Depot and start-up steps |
-| 2 | Full cab controls and screens |
-| 3 | Events and penalties |
-| 4 | Career, unlocks and saving |
+| 1 | Depot and cutscenes |
+| 2 | Full cab controls, screens, events and penalties |
+| 3 | Career, unlocks, saving and joining |
 
 Done when a player can take a train from the depot to Agargaon in realistic mode, and career progress is saved.
 

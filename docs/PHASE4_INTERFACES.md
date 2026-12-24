@@ -8,10 +8,9 @@ Version 0.3.0 has everything of Phases 1 to 3. Easy mode must stay exactly as si
 
 | Agent | Folders | Work |
 |---|---|---|
-| 1 depot | depot/, track/, tools/route/ | Diabari depot, the run to Uttara North, cutscene 5 scene content |
-| 2 cab | cab/, train/, cameras/ | Cab systems, start-up, real controls, cab screens, platform camera, grip |
-| 3 events | events/, cutscenes/, people/ | Events and penalties, the cutscene player and cutscenes 1 to 6 |
-| 4 game | game/, ui/, main/, tests/, tools/build*, project.godot, export_presets.cfg | Career, saving, realistic trip flow, joining |
+| 1 depot and film | depot/, track/, tools/route/, cutscenes/ | Diabari depot, the run to Uttara North, the cutscene player and cutscenes 1 to 6 |
+| 2 cab and events | cab/, train/, cameras/, events/, people/ | Cab systems, start-up, controls, screens, platform camera, grip, events and penalties |
+| 3 game | game/, ui/, main/, tests/, tools/build*, project.godot, export_presets.cfg | Career, saving, realistic trip flow, joining |
 
 city/, weather/ and audio/ are finished. Agent 1 may change city/ data near the depot, agent 2 may add sounds in audio/ (switches, compressor, pantograph, buzzer). Say so in the report. The main session owns fx/ and docs/.
 
@@ -63,7 +62,7 @@ The player may also start a realistic trip at Uttara North with the train ready,
 
 ## Small fixes to include
 
-- Agent 3: people board only when the train is within 1.5 m of the marker, but easy mode accepts 2 m. Make boarding work up to the easy limit without anyone walking through a door post.
+- Agent 2: people board only when the train is within 1.5 m of the marker, but easy mode accepts 2 m. Make boarding work up to the easy limit without anyone walking through a door post.
 - Agent 1: Uttara Center has a vaulted roof in reality. Only if time allows.
 
 ## Reporting
