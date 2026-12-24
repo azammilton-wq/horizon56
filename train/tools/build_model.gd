@@ -54,6 +54,7 @@ func _init() -> void:
 	var all := {"body_head": head, "body_mid": middle, "nose": nose, "under": under, "bogie": bogie, "axle": axle,
 		"doors_front": leaves[0], "doors_back": leaves[1], "saloon": saloon, "saloon_head": head_saloon,
 		"saloon_far": far_saloon, "cab": cab, "lever": _lever(), "lamps": _lamps(), "display": _display(),
+		"wiper1": _wiper(0), "wiper2": _wiper(1), "wiper3": _wiper(2),
 		"panto_base": _panto_base(), "panto_low": _panto_low(), "panto_high": _panto_high(), "panto_head": _panto_head()}
 	for name: String in all:
 		var kit: TrainKit = all[name]
@@ -334,14 +335,6 @@ func _nose() -> TrainKit:
 		pts.append(M.nose_point(c.x, c.y, -0.004))
 	m.quad("decal", pts[0], pts[1], pts[2], pts[3], M.nose_normal(-1.0, 3.0), WHITE, Rect2(126.0 / 460, 356.0 / 460, 56.0 / 460, 25.0 / 460))
 
-	# Wipers: two on the big window, one on the door window.
-	for w: Array in [[-0.05, 1.93, -0.52, 2.17], [-0.62, 1.93, -1.02, 2.20], [0.84, 1.93, 1.10, 2.62]]:
-		var pivot := M.nose_point(w[0], w[1], -0.02)
-		var tip := M.nose_point(w[2], w[3], -0.045)
-		m.lathe("rubber", M.nose_point(w[0], w[1]), M.nose_normal(w[0], w[1]), [Vector2(0.03, 0.0), Vector2(0.026, 0.035), Vector2(0.0, 0.04)], 12)
-		m.tube("rubber", [pivot, tip] as Array[Vector3], 0.009, 6)
-		var dir := Vector2(w[2] - w[0], w[3] - w[1]).normalized() * 0.40
-		m.tube("rubber", [M.nose_point(w[2] - dir.x * 0.55, w[3] - dir.y * 0.55, -0.025), M.nose_point(w[2] + dir.x * 0.75, w[3] + dir.y * 0.75, -0.025)] as Array[Vector3], 0.011, 6)
 	# Side camera pods above the white panel.
 	for side: int in [-1, 1]:
 		m.tube("coat_light", [Vector3(side * 1.475, 3.02, -9.12), Vector3(side * 1.52, 3.02, -9.12), Vector3(side * 1.53, 3.0, -9.0)] as Array[Vector3], 0.035, 10)
@@ -383,6 +376,19 @@ func _nose() -> TrainKit:
 
 
 ## Skirt surface: u from the coupler opening round to the side, v from bottom to top.
+## One wiper with its arm at rest, in the frame of TrainMesh.wiper_frame().
+func _wiper(i: int) -> TrainKit:
+	var m := TrainKit.new()
+	var w := M.WIPERS[i]
+	var local := M.wiper_frame(i).affine_inverse()
+	var on := func(s: float, t: float, out: float) -> Vector3: return local * M.nose_point(s, t, -out)
+	m.lathe("rubber", Vector3.ZERO, Vector3(0, 0, -1), [Vector2(0.03, 0.0), Vector2(0.026, 0.035), Vector2(0.0, 0.04)], 12)
+	m.tube("rubber", [on.call(w.x, w.y, 0.025), on.call(w.z, w.w, 0.05)] as Array[Vector3], 0.009, 6)
+	var dir := Vector2(w.z - w.x, w.w - w.y).normalized() * 0.40
+	m.tube("rubber", [on.call(w.z - dir.x * 0.55, w.w - dir.y * 0.55, 0.03), on.call(w.z + dir.x * 0.75, w.w + dir.y * 0.75, 0.03)] as Array[Vector3], 0.011, 6)
+	return m
+
+
 func _skirt(side: int, u: float, v: float) -> Vector3:
 	var s := lerpf(0.78, 1.86, u)
 	var top := M.nose_point(side * s, 0.88, 0.02)

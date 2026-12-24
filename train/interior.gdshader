@@ -14,6 +14,9 @@ uniform float gloss : hint_range(0.0, 1.0) = 0.3;
 uniform float metal : hint_range(0.0, 1.0) = 0.0;
 uniform float lamps = 1.0;
 uniform float daylight = 0.25;
+// How much of the lamps stays on at night. The driver keeps the cab dark.
+uniform float night_lamps = 1.0;
+global uniform float night_level;
 // 1 when the sun casts shadows, so that it cannot shine through the roof. 0 otherwise.
 uniform float sun = 0.0;
 
@@ -55,12 +58,13 @@ void fragment() {
 		float miss = length(to - bounce.xy * along) / max(along, 0.05);
 		shine += step(0.0, along) * exp(-miss * miss / (spread * spread));
 	}
-	float soft = 0.42 + 0.04 * n.y + daylight * (0.35 + 0.65 * abs(n.x));
-	vec3 light = vec3(1.0, 0.99, 0.96) * (direct * 0.55 + soft) * lamps;
+	float soft = 0.42 + 0.04 * n.y + daylight * (0.35 + 0.65 * abs(n.x)) * (1.0 - night_level);
+	float power = lamps * mix(1.0, night_lamps, night_level);
+	vec3 light = vec3(1.0, 0.99, 0.96) * (direct * 0.55 + soft) * power;
 
 	float fresnel = pow(1.0 - clamp(dot(-look, n), 0.0, 1.0), 5.0);
 	// What a polished rail mirrors: pale walls above, the darker floor below.
-	vec3 room = mix(vec3(0.16, 0.16, 0.18), vec3(0.74, 0.74, 0.70), smoothstep(-0.55, 0.45, bounce.y)) * lamps;
+	vec3 room = mix(vec3(0.16, 0.16, 0.18), vec3(0.74, 0.74, 0.70), smoothstep(-0.55, 0.45, bounce.y)) * power;
 	vec3 matte = paint * light * (1.0 - metal * 0.85);
 	vec3 mirror = mix(vec3(0.04 + 0.5 * fresnel) * gloss, paint * mix(0.45, 1.0, gloss), metal);
 
@@ -68,7 +72,7 @@ void fragment() {
 	ROUGHNESS = 1.0 - gloss * 0.8;
 	SPECULAR = 0.3;
 	NORMAL = normalize((VIEW_MATRIX * MODEL_MATRIX * vec4(n, 0.0)).xyz);
-	EMISSION = (matte + mirror * (room + shine * 1.5 * lamps)) * COLOR.rgb;
+	EMISSION = (matte + mirror * (room + shine * 1.5 * power)) * COLOR.rgb;
 }
 
 void light() {

@@ -193,6 +193,7 @@ func _add_parts(node: Node3D, kind: String, many: MultiMesh) -> MultiMeshInstanc
 	var view := MultiMeshInstance3D.new()
 	view.name = kind.to_pascal_case()
 	view.multimesh = many
+	view.set_instance_shader_parameter("chunk_origin", Vector2(node.position.x, node.position.z))
 	if RANGES.has(kind):
 		view.visibility_range_end = RANGES[kind]
 	elif not kind.begins_with("tree_"):

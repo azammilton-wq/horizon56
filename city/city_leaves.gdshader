@@ -8,8 +8,10 @@ uniform sampler2DArray cutout_maps : source_color, filter_linear_mipmap_anisotro
 uniform vec3 cut_from;
 uniform vec3 cut_to;
 uniform float cut_on = 0.0;
+instance uniform vec2 chunk_origin;  // see city_kit.gdshader
 
 global uniform float rain_intensity;
+global uniform float night_level;
 global uniform float train_wind;
 global uniform vec3 train_position;
 
@@ -50,7 +52,7 @@ void vertex() {
 		}
 	}
 	if (cut_on > 0.0 && INSTANCE_CUSTOM.z > 0.0) {
-		float keep = cutaway(INSTANCE_CUSTOM.xy + NODE_POSITION_WORLD.xz, INSTANCE_CUSTOM.z);
+		float keep = cutaway(INSTANCE_CUSTOM.xy + chunk_origin, INSTANCE_CUSTOM.z);
 		VERTEX.y = (VERTEX.y * length(MODEL_MATRIX[1].xyz) + place.y) * keep / length(MODEL_MATRIX[1].xyz)
 				- place.y / length(MODEL_MATRIX[1].xyz);
 	}
@@ -73,6 +75,9 @@ void fragment() {
 #if CURRENT_RENDERER != RENDERER_COMPATIBILITY
 		BACKLIGHT = colour.rgb * 0.5;
 #endif
+	}
+	if (night_level > 0.0) {  // the street lamps reach the lower leaves
+		EMISSION = colour.rgb * v_tint * vec3(1.0, 0.70, 0.40) * v_shade * 0.045 * night_level;
 	}
 	AO = v_shade;
 }

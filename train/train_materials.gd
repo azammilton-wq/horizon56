@@ -65,6 +65,7 @@ func _init(livery: TrainLivery) -> void:
 		_inside(name, Color(0.80, 0.80, 0.78) if name == "cab_wall" else Color(0.062, 0.064, 0.072), "coat", 4.0, 0.5, 0.25)
 		(table[name] as ShaderMaterial).set_shader_parameter("lamps", 0.75)
 		(table[name] as ShaderMaterial).set_shader_parameter("daylight", 0.45)
+		(table[name] as ShaderMaterial).set_shader_parameter("night_lamps", 0.22)
 
 	_glow("light", Color(1.0, 0.985, 0.95), 1.7)
 	_glow("lamp_off", Color(0.16, 0.05, 0.02), 0.2)

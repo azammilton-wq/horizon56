@@ -572,6 +572,7 @@ func _add_ultra(node: Node3D) -> void:
 	probe.enable_shadows = true
 	probe.max_distance = 250.0
 	probe.update_mode = ReflectionProbe.UPDATE_ONCE
+	probe.add_to_group("station_mirror")  # WeatherSystem renews it at dusk
 	extras.add_child(probe)
 
 	var fog := FogVolume.new()
@@ -616,6 +617,7 @@ func _add_ultra(node: Node3D) -> void:
 		glow.distance_fade_enabled = true
 		glow.distance_fade_begin = 130.0
 		glow.distance_fade_length = 60.0
+		glow.add_to_group("roof_daylight")  # WeatherSystem dims it at night
 		extras.add_child(glow)
 
 

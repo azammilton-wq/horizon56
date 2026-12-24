@@ -15,7 +15,7 @@ enum Map { PLASTER, WEATHERED, BRICK, CONCRETE, FLAT_A, FLAT_B, FLAT_C, FLAT_SHO
 ## Pictures with holes.
 enum Cut { LEAVES, FEATHER, FROND, GRILLE, ODDMENTS, TUFT }
 ## Where a colour comes from; see city_kit.gdshader.
-enum Paint { OWN, COPY, WALL, PICTURE, CHANCE }
+enum Paint { OWN, COPY, WALL, PICTURE, CHANCE, LAMP }
 enum Stuff { STIFF, LEAF, CLOTH }
 
 const WHITE := Color(1, 1, 1)
@@ -506,13 +506,19 @@ func _pole_body() -> void:
 
 func _pole() -> void:
 	_pole_body()
-	# Street lamp over the road.
+	_street_lamp()
+
+
+## Lamp over the road. NightLights puts the light under it.
+func _street_lamp() -> void:
 	_tube(Vector3(0, 8.0, 0), Vector3(0, 8.9, 1.9), 0.035, 0.03, 6, Map.METAL, Paint.OWN, GREY, Vector2(0.1, 1))
 	_box(Vector3(-0.12, 8.84, 1.8), Vector3(0.12, 8.95, 2.4), Map.PLASTER, Paint.OWN, Color(0.75, 0.76, 0.76))
+	_box(Vector3(-0.09, 8.825, 1.84), Vector3(0.09, 8.84, 2.36), Map.PLASTER, Paint.LAMP, Color(0.85, 0.84, 0.80))
 
 
 func _transformer() -> void:
 	_pole_body()
+	_street_lamp()
 	_tube(Vector3(2.4, 0, 0), Vector3(2.4, 9.0, 0), 0.17, 0.1, 10, Map.CONCRETE, Paint.COPY, WHITE, Vector2(0.3, 2.2), 1.0, true)
 	_box(Vector3(-0.2, 3.5, -0.45), Vector3(2.6, 3.65, 0.45), Map.METAL, Paint.OWN, GREY, 2.0)
 	_box(Vector3(0.6, 3.75, -0.36), Vector3(1.8, 5.0, 0.36), Map.METAL, Paint.OWN, Color(0.52, 0.56, 0.55), 2.0)

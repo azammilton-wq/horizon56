@@ -8,7 +8,7 @@ render_mode cull_back;
 #include "surface_fragment.gdshaderinc"
 
 void vertex() {
-	v_kind = vec4(round(CUSTOM1.a * 255.0), 0.0, CUSTOM0.w, 0.0);
+	v_kind = vec4(round(CUSTOM1.a * 255.0), 0.0, CUSTOM0.w, number(CUSTOM0.xy * 1.7));
 	v_tint = to_linear(CUSTOM1.rgb);
 	v_face = NORMAL;
 	v_grass = 0.0;

@@ -4,10 +4,14 @@ render_mode cull_back;
 // CUSTOM0: map layer, paint mode, shade, share of the copies that have it (0: all). CUSTOM1: own colour.
 // COLOR: colour of this copy. INSTANCE_CUSTOM: building centre x, z, radius, wall layer + chance.
 // Paint modes: 0 own colour, 1 colour of the copy, 2 building wall in world scale,
-// 3 one of four pictures by chance, 4 colour by chance.
+// 3 one of four pictures by chance, 4 colour by chance, 5 street lamp.
 
 #include "surface.gdshaderinc"
 #include "surface_fragment.gdshaderinc"
+
+// World x and z of the chunk. NODE_POSITION_WORLD will not do: in a MultiMesh the
+// Compatibility renderer gives the place of the copy there.
+instance uniform vec2 chunk_origin;
 
 const float TILE[24] = float[](5.0, 6.0, 3.0, 4.0, 12.8, 12.8, 12.8, 12.8, 12.8, 10.0, 5.0, 8.0,
 		6.0, 2.4, 3.0, 3.2, 6.4, 3.0, 2.4, 2.0, 10.0, 3.2, 1.5, 10.0);
@@ -46,9 +50,10 @@ void vertex() {
 				: pick < 0.85 ? vec3(0.70, 0.62, 0.40) : vec3(0.44, 0.44, 0.46);
 		v_tint = hue * (0.8 + 0.3 * fract(pick * 13.0));
 	}
+	v_kind.w = mode == 5 ? -1.0 : number(vec2(chance * 91.0 + place.y * 3.7, place.x * 0.73 + place.z * 1.31));
 	v_low = smoothstep(-1.0, 9.0, world.y) * CUSTOM0.b;
 	if (cut_on > 0.0 && INSTANCE_CUSTOM.z > 0.0) {
-		vec2 centre = INSTANCE_CUSTOM.xy + NODE_POSITION_WORLD.xz;
+		vec2 centre = INSTANCE_CUSTOM.xy + chunk_origin;
 		float keep = cutaway(centre, INSTANCE_CUSTOM.z);
 		VERTEX.y = (world.y * keep - place.y) / length(MODEL_MATRIX[1].xyz);
 	}

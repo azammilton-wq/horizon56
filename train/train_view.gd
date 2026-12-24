@@ -25,7 +25,7 @@ const PASSENGER_PITCH := deg_to_rad(-3.0)
 const SALOON_RANGE := 45.0
 const MODEL := "res://train/model/%s.res"
 const MODELS: PackedStringArray = ["body_head", "body_mid", "nose", "under", "bogie", "axle", "doors_front",
-	"doors_back", "saloon", "saloon_head", "saloon_far", "cab", "lever", "lamps", "display", "panto_base",
+	"doors_back", "wiper1", "wiper2", "wiper3", "saloon", "saloon_head", "saloon_far", "cab", "lever", "lamps", "display", "panto_base",
 	"panto_low", "panto_high", "panto_head"]
 
 ## True while the display on the screen has its own driver's desk. When false, the
@@ -214,6 +214,8 @@ func _add_body(i: int, body: Node3D) -> void:
 
 	if with_cab:
 		_add_mesh(shell, "nose", "Nose")
+		for w in TrainMesh.WIPERS.size():  # RainEffects turns them about their Z axis
+			_add_mesh(shell, "wiper%d" % (w + 1), "Wiper%d" % (w + 1)).transform = TrainMesh.wiper_frame(w)
 		_add_mesh(shell, "display", "Display")
 		_add_mesh(shell, "cab", "Cab")
 		var lamps := _add_mesh(shell, "lamps", "Lamps")

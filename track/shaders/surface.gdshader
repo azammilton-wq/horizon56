@@ -70,7 +70,7 @@ void fragment() {
 		n.xy += (texture(detail_n, UV / detail_tile).xy - 0.5) * detail_bump;
 	}
 	float wet = rain_intensity * outdoor;
-	color *= 1.0 - 0.45 * wet * porous;
+	color *= 1.0 - 0.32 * wet * porous;
 	rough = mix(rough, rough * 0.45, wet * 0.8);
 	vec3 normal = NORMAL;
 	float pool = 0.0;
@@ -84,7 +84,7 @@ void fragment() {
 		vec2 s = ripple_slope(world.xz, rain_intensity) * 0.35 * smoothstep(40.0, 10.0, length(VERTEX));
 		normal = normalize(NORMAL + (VIEW_MATRIX * vec4(s.x, 0.0, s.y, 0.0)).xyz);
 		NORMAL = normal;
-		color *= 1.0 - 0.45 * pool;
+		color *= 1.0 - 0.32 * pool;
 		rough = mix(rough, 0.02, pool);
 	}
 #if CURRENT_RENDERER == RENDERER_COMPATIBILITY

@@ -43,6 +43,11 @@ const SCREEN_HIGH := 3.16
 const SCREEN_LEFT := Vector2(-1.2, 0.6)
 const SCREEN_DOOR := Vector2(0.66, 1.2)
 
+## Wipers at rest: pivot and middle of the blade, unrolled (s, t, s, t). Two on the
+## big window, one on the door window.
+const WIPERS: Array[Vector4] = [Vector4(-0.05, 1.93, -0.52, 2.17), Vector4(-0.62, 1.93, -1.02, 2.20),
+		Vector4(0.84, 1.93, 1.10, 2.62)]
+
 const PANTOGRAPH := Vector3(0.0, 3.92, -7.9)
 const ARM_LOW := 1.05
 const ARM_HIGH := 1.15
@@ -83,6 +88,13 @@ static func nose_point(s: float, t: float, inset := 0.0) -> Vector3:
 	if inset > 0.0:
 		point -= nose_normal(s, t) * inset
 	return point
+
+
+## The pivot of a wiper, with Z into the cab, so that turning it about Z sweeps the glass.
+static func wiper_frame(i: int) -> Transform3D:
+	var into := -nose_normal(WIPERS[i].x, 2.4)
+	var right := Vector3.UP.cross(into).normalized()
+	return Transform3D(Basis(right, into.cross(right), into), nose_point(WIPERS[i].x, WIPERS[i].y))
 
 
 static func nose_normal(s: float, t: float) -> Vector3:

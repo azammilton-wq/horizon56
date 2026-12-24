@@ -6,6 +6,7 @@ uniform sampler2DArray orm_maps : hint_default_white, filter_linear_mipmap, repe
 
 global uniform float rain_intensity;
 global uniform float puddle_level;
+global uniform float night_level;
 
 // Buildings between the outside camera and the train sink away, so they never hide it.
 uniform vec3 cut_from;
@@ -14,12 +15,15 @@ uniform float cut_on = 0.0;
 
 const int WEATHERED = 1;
 const int CONCRETE = 3;
+const int FLAT_A = 4;
+const int FLAT_OFFICE = 8;
 const int ROOF = 9;
 const int ASPHALT = 10;
 const int DIRT = 11;
 const int GRASS = 12;
 const int PAVER = 13;
 const int GOODS = 16;
+const int PANES = 17;
 const int WATER = 20;
 
 // How much of the height of a building at `centre` stays.
@@ -49,4 +53,22 @@ vec2 ripples(vec2 p, float time) {
 		slope += off / max(far, 0.01) * wave;
 	}
 	return slope;
+}
+
+float number(vec2 p) {
+	vec3 q = fract(vec3(p.xyx) * 0.1031);
+	q += dot(q, q.yzx + 33.33);
+	return fract((q.x + q.y) * q.z);
+}
+
+// The light of a room at night: tubes, warm bulbs, now and then a television. Black
+// when nobody is in. `share` is how many are lit.
+vec3 room_light(float pick, float share) {
+	if (pick > share) {
+		return vec3(0.0);
+	}
+	float hue = fract(pick * 91.7);
+	vec3 tone = hue < 0.34 ? vec3(1.0, 0.70, 0.36) : hue < 0.62 ? vec3(1.0, 0.86, 0.62) : hue < 0.86 ? vec3(0.80, 0.94, 1.0)
+			: hue < 0.93 ? vec3(0.62, 0.95, 0.72) : hue < 0.97 ? vec3(0.45, 0.58, 1.0) : vec3(1.0, 0.45, 0.40);
+	return tone * (0.45 + 0.75 * fract(pick * 37.3));
 }
