@@ -133,6 +133,19 @@ Done when crowds, sound and every weather type run at 30 FPS on the Huawei.
 
 Done when a player can take a train from the depot to Agargaon in realistic mode, and career progress is saved.
 
+#### Cutscenes
+
+Approved by the owner on 24 December 2026. All use the game's own scene, take the chosen weather and hour, and can be skipped with a tap. Settings has an on/off switch.
+
+| # | Cutscene | When | Length | Built |
+|---|---|---|---|---|
+| 1 | Opening: sunrise over Diabari, the city, the train, the title | First start of the game | 20 to 25 s | Start of Phase 4 |
+| 2 | Trip start: boarding, doors, green signal, into the cab | First trip of each session | 6 to 8 s | Start of Phase 4 |
+| 3 | Arrival at Agargaon: the train rolls in, the crowd walks out | End of a full trip | 8 to 10 s | Start of Phase 4 |
+| 4 | Best moments: replay of the best stop | On request after the trip sheet | 10 to 15 s | Start of Phase 4 |
+| 5 | Depot wake-up: lights, pantograph, spark | Realistic mode | 12 to 15 s | With the depot |
+| 6 | Career unlocks: a shot of the new item | On each unlock | 5 to 8 s | With the career |
+
 ### Phase 5: finish
 
 | Agent | Work |
