@@ -1,0 +1,17 @@
+Sounds in audio/
+
+All sounds were made for this game by our own code in audio/tools/. No recordings were used, and
+nothing was copied from the real metro's announcements or door signals.
+
+Announcements (audio/voice/) and the crowd murmur (audio/city/crowd.ogg)
+  Engine: Kokoro-82M v1.0, a neural text-to-speech model by hexgrad, run offline.
+  Model and voices: Apache License 2.0. huggingface.co/hexgrad/Kokoro-82M
+  Run with: kokoro-onnx 0.6.1 by thewh1teagle, MIT License.
+  Announcement voice: af_heart, a computer voice.
+  The crowd is 32 takes of the model's voices saying made-up syllables, mixed by our code.
+  The model is not part of the game; only the sound it made is.
+
+Train, street, weather and door sounds (audio/train/, audio/city/): our own work,
+  audio/tools/make_sounds.py.
+
+Menu tune (audio/music/menu.ogg): an original piece, our own work, audio/tools/make_music.py.
