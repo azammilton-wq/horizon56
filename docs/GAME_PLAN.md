@@ -157,6 +157,8 @@ Approved by the owner on 24 December 2026. All use the game's own scene, take th
 
 Done when the full trip runs three times in a row on the Huawei without a crash.
 
+Phase 5 also makes a Windows version (zip, no installer) with full keyboard and mouse controls. The owner tests the final version on Windows.
+
 ### Phase 6: more lines
 
 Added by the owner on 24 December 2026. One line at a time, starting with Line 5, after the speed work of Phase 5.
