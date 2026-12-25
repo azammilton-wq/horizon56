@@ -37,8 +37,8 @@ static func solid(route: RouteData, point: Vector3, guess: float) -> bool:
 			if up > -0.5 and up < 1.05 and (side < -1.75 or side > 6.15):
 				return true  # platform
 	if m > Depot.SHED_FROM_M and m < Depot.SHED_TO_M and side > Depot.SHED_X.x - 0.2 and side < Depot.SHED_X.y + 0.2:
-		if point.y > Depot.ROOF_Y - 0.9:
-			return true
+		if point.y > Depot.ROOF_Y - 0.9 and point.y < Depot.ROOF_Y + 1.7:
+			return true  # trusses and sheets; over them is open air
 		if point.y < 2.2 and (side < Depot.SHED_X.x + 0.2 or side > Depot.SHED_X.y - 0.2):
 			return true
 		for x: float in Depot.PARKED_X:

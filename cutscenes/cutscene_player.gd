@@ -194,8 +194,8 @@ func advance(delta: float) -> void:
 		look = (shot.la as Vector3).lerp(shot.lb, share)
 	var aim := Transform3D(Basis.looking_at(look - eye, Vector3.UP), eye)
 	if shot.get("into_cab", false):
-		var seat := view.cab_transform().orthonormalized()
-		aim = aim.interpolate_with(seat, share)
+		# Over the driver's shoulder and down into the seat.
+		aim = view.cab_transform().orthonormalized() * Transform3D(Basis.IDENTITY, Vector3(0.15, 0.2, 0.9) * (1.0 - share))
 		look = view.cab_transform() * Vector3(0, 0, -8)
 	camera.global_transform = aim
 	camera.fov = lerpf(shot.fov, shot.get("fov_to", shot.fov), share)
@@ -233,6 +233,8 @@ func _save() -> void:
 		_saved.weather = _main._weather.weather
 	if _main._crowd != null:
 		_saved.crowd = _main._crowd.visible
+	_saved.pantographs = _main._view._pantographs.map(func(arm: Pantograph) -> float: return arm._y)
+	_saved.beam = (_main._view.find_child("Headlight", true, false) as Node3D).visible
 	_main.set_process(false)
 	hud.visible = false
 	hud.process_mode = Node.PROCESS_MODE_DISABLED
@@ -247,7 +249,6 @@ func _finish() -> void:
 		_crowd.queue_free()
 		_crowd = null
 	var view: TrainView = _main._view
-	_lower_pantographs(1.0)
 	if view._route != _saved.train_route:
 		view.setup(_saved.train_route)
 	view.hud_desk = _saved.hud_desk
@@ -270,7 +271,14 @@ func _finish() -> void:
 	var hud: CanvasLayer = _main._hud
 	hud.process_mode = _saved.hud_mode
 	hud.visible = _saved.hud
+	for i in view._pantographs.size():
+		var arm := view._pantographs[i]
+		arm._y = _saved.pantographs[i]
+		arm._v = 0.0
+		arm._pose(arm._y)
+		arm._flash.visible = false
 	_main._refresh(0.0)
+	(view.find_child("Headlight", true, false) as Node3D).visible = _saved.beam
 	_main.set_process(_saved.processing)
 	finished.emit(_id)
 
@@ -331,7 +339,8 @@ func _opening() -> void:
 	_set_weather(SUNRISE, TripSetup.Weather.CLEAR)
 	_train_on(_route)
 	var stop: float = _route.stations[0].stop_m
-	_shot(8.0, depot.point(5, 46, -500), depot.point(20, 36, -545), depot.point(62, 6, -700), depot.point(60, 4, -680), 55.0)
+	# Aimed just over the shed's roof, which is what is seen from up here.
+	_shot(8.0, depot.point(5, 46, -500), depot.point(20, 36, -545), depot.point(62, 11.5, -690), depot.point(61, 11, -660), 55.0)
 	_shot(6.5, _at(-9.5, 3.0, 292), _at(-9.5, 5.0, 300), Vector3.ZERO, Vector3.ZERO, 45.0, {"watch": [-12.0, Vector3(0, 2, 0)]})
 	_shot(8.0, Vector3.ZERO, Vector3.ZERO, Vector3.ZERO, Vector3.ZERO, 55.0,
 			{"ride": [16.0, Vector3(-9, 7.5, 0)], "watch": [-22.0, Vector3(0, 2, 0)]})
@@ -354,8 +363,7 @@ func _trip_start(station: int) -> void:
 	var lamp := _at(Track.SIGN_X, LineParts.lamp_height(Track.Aspect.GREEN), signal_m)
 	_shot(3.4, _at(-4.6, 3.5, stop + 3), _at(-4.2, 3.3, stop - 4), _at(-1.4, 2.0, stop - 17), _at(-1.4, 2.0, stop - 24), 55.0)
 	_shot(1.6, _at(-0.3, 2.9, signal_m - 9), _at(-0.8, 3.0, signal_m - 7), lamp, lamp, 38.0)
-	_shot(2.6, _at(0.6, 3.1, stop + 9), _at(0.6, 3.1, stop + 9), _at(0, 2.5, stop - 4), _at(0, 2.5, stop - 4), 55.0,
-			{"into_cab": true, "fov_to": 58.0})
+	_shot(2.6, Vector3.ZERO, Vector3.UP, Vector3.FORWARD, Vector3.FORWARD, 62.0, {"into_cab": true, "fov_to": 58.0})
 	_motion = func(_t: float) -> Vector2: return Vector2(stop, 1.0 - smoothstep(2.0, 3.2, _t))
 	_stage.next_station = station + 1
 	_words = func(t: float) -> Array:
@@ -389,7 +397,8 @@ func _best_moment() -> void:
 	_stage.next_station = station
 	_shot(8.0, _at(-4.6, 3.3, stop + 5), _at(-4.6, 3.3, stop + 5), Vector3.ZERO, Vector3.ZERO, 48.0,
 			{"watch": [-3.0, Vector3(0, 1.9, 0)]})
-	_shot(4.5, _at(-3.6, 2.8, stop + 3.5), _at(-3.2, 2.5, stop + 2.5), _at(-0.6, 0.6, stop - 0.5), _at(-0.6, 0.6, stop - 0.5), 45.0)
+	# The nose at the mark, from between the tracks: the platform has its end fence.
+	_shot(4.5, _at(3.3, 2.3, stop + 3.4), _at(2.9, 2.0, stop + 2.8), _at(0.2, 1.2, stop - 3), _at(0.2, 1.2, stop - 3), 52.0)
 	_motion = func(t: float) -> Vector2: return Vector2(recorder.at(t - 10.0).x, 0.0)
 	var text := "Best stop: %s, %.2f m from the mark" % [_route.stations[station].name_en, absf(recorder.best.error_m)]
 	_words = func(_t: float) -> Array: return ["", text, 0.0]
@@ -405,8 +414,8 @@ func _wake_up() -> void:
 	var front := LeadRoute.START_M
 	var panto_m := front - TrainMesh.CAR_LENGTH * 1.5 - TrainMesh.PANTOGRAPH.z
 	_shot(4.5, depot.point(55.5, 3.2, -614), depot.point(56.5, 3.5, -621), depot.point(61, 3.0, -650), depot.point(61, 3.0, -650), 58.0)
-	_shot(5.0, depot.point(57.6, 6.0, panto_m + 9), depot.point(58.2, 6.3, panto_m + 7),
-			depot.point(62, 5.0, panto_m), depot.point(62, 5.2, panto_m), 45.0)
+	_shot(5.0, depot.point(59.6, 5.7, panto_m + 6.0), depot.point(59.8, 5.9, panto_m + 4.6),
+			depot.point(62, 4.9, panto_m), depot.point(62, 5.1, panto_m), 36.0)
 	_shot(4.0, depot.point(65.0, 2.0, -612), depot.point(64.2, 2.2, -617), depot.point(62, 2.4, front), depot.point(62, 2.4, front), 48.0)
 	_motion = func(_t: float) -> Vector2: return Vector2(_lead.start_m, 0.0)
 	_effect = func(t: float) -> void:
@@ -446,13 +455,13 @@ func _unlock(item: String, extra: Dictionary) -> void:
 		"depot":
 			var depot := _use_depot()
 			_motion = func(_t: float) -> Vector2: return Vector2(_route.stations[0].stop_m, 0.0)
-			_shot(6.0, depot.point(88, 16, -575), depot.point(74, 9, -590), depot.point(60, 3, -660), depot.point(60, 3, -660), 55.0)
+			# At the open front, with the name over it.
+			_shot(6.0, depot.point(80, 14, -568), depot.point(72, 8, -590), depot.point(62, 6, -626), depot.point(62, 6, -626), 55.0)
 			return
 		"realistic":
 			var stop: float = _route.stations[0].stop_m
 			_motion = func(_t: float) -> Vector2: return Vector2(stop, 0.0)
-			_shot(6.0, _at(0.6, 3.1, stop + 8), _at(0.6, 3.1, stop + 8), _at(0, 2.5, stop - 4), _at(0, 2.5, stop - 4), 55.0,
-					{"into_cab": true, "fov_to": 58.0})
+			_shot(6.0, Vector3.ZERO, Vector3.UP, Vector3.FORWARD, Vector3.FORWARD, 66.0, {"into_cab": true, "fov_to": 56.0})
 			return
 		"rain":
 			_set_weather(hour, TripSetup.Weather.RAIN)

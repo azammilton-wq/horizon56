@@ -112,7 +112,14 @@ func _run() -> void:
 	_film.setup(_main)
 	_film.set_process(false)
 	_film.finished.connect(func(id: int) -> void: _done.append(id))
-	await process_frame
+	# Let the loading screen go, then hold the game still: what it does by itself, such
+	# as people boarding, must not be taken for something a film left behind.
+	for i in 3:
+		await process_frame
+	_film.play(1)
+	_film.skip()
+	_check(_main.is_processing(), "the game goes on after a film")
+	_main.set_process(false)
 
 	# A stop to replay, from a short made-up run.
 	var sim := _main.sim
@@ -134,11 +141,23 @@ func _run() -> void:
 		for at: float in [0.0, 2.7, 5.5]:
 			await _play(film[1], film[2], at, "%s skipped at %.1f s" % [film[0], at])
 
-	# Rain at night on the LOW level.
+	# Rain at night on the LOW level. The player's saved choice is put back after.
+	var had := FileAccess.file_exists(GraphicsQuality.FILE)
+	var kept := FileAccess.get_file_as_bytes(GraphicsQuality.FILE) if had else PackedByteArray()
+	var low := ConfigFile.new()
+	low.set_value("metro", "level", GraphicsQuality.Level.LOW)
+	low.save(GraphicsQuality.FILE)
+	_main._apply_graphics()
+	_check(GraphicsQuality.level() == GraphicsQuality.Level.LOW, "on LOW")
 	_main._weather.set_trip(21.0, TripSetup.Weather.RAIN)
 	_main._refresh(0.0)
 	for film: Array in films.slice(0, 5):
 		await _play(film[1], film[2], -1.0, film[0] + " in night rain")
+
+	if had:
+		FileAccess.open(GraphicsQuality.FILE, FileAccess.WRITE).store_buffer(kept)
+	else:
+		DirAccess.remove_absolute(GraphicsQuality.FILE)
 
 	_film.play(0)
 	_film.notification(Node.NOTIFICATION_APPLICATION_PAUSED)
