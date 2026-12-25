@@ -120,6 +120,11 @@ func next_camera() -> void:
 	current = (current + 1) % VIEW_COUNT
 
 
+## Faces ahead again, as a driver does who sits down in the other cab.
+func look_ahead() -> void:
+	_reset_look()
+
+
 func update_from(sim: TrainSim, route: RouteData, delta: float) -> void:
 	var t := 1.0 - exp(-SMOOTHING * maxf(delta, 0.0))
 	_shown_yaw = lerpf(_shown_yaw, _yaw, t)
@@ -228,10 +233,17 @@ func _take_over() -> void:
 ## The stop mark of the station that the trackside camera shows, or NAN.
 func _station_shown(front_m: float, route: RouteData) -> float:
 	for station in route.stations:
+		if not has_platform(station):
+			continue
 		var past := front_m - float(station["stop_m"])
 		if past > -TRACKSIDE_SPAN.x and past < TRACKSIDE_SPAN.y:
 			return station["stop_m"]
 	return NAN
+
+
+## The mark of a turnback is on its route like a station, but has no platform.
+static func has_platform(station: Dictionary) -> bool:
+	return not station.has("turnback") and not station.has("depot")
 
 
 func _trackside_transform(stop_m: float, front_m: float, route: RouteData) -> Transform3D:
@@ -284,6 +296,8 @@ func _outside(side: float, left: float, right: float, ease_over: float) -> float
 func _station_weight(m: float, route: RouteData) -> float:
 	var away := INF
 	for station in route.stations:
+		if not has_platform(station):
+			continue
 		away = minf(away, maxf(float(station["platform_start_m"]) - m, m - float(station["platform_end_m"])))
 	return 1.0 - smoothstep(STATION_FULL, STATION_EASE, away)
 

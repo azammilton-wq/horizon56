@@ -37,21 +37,26 @@ func _load() -> Career:
 func _levels() -> void:
 	var route := RouteData.load_default()
 	var ids := {}
-	var sound := Career.count() >= 12 and Career.count() <= 15
+	var sound := Career.count() == 18
 	var reachable := true
 	for i in Career.count():
 		var level: Dictionary = Career.LEVELS[i]
 		ids[level.id] = true
-		sound = sound and level.from >= 0 and level.from < level.to and level.to < route.stations.size() \
+		sound = sound and level.from >= 0 and (level.from < level.to or level.get("loop", false)) and level.to < route.stations.size() \
 				and level.limits.size() == 3
 		reachable = reachable and int(level.need) <= i * 3
 		var down: bool = level.goal != Career.Goal.POINTS
 		sound = sound and (level.limits[0] > level.limits[2]) == down
 	_check(sound and ids.size() == Career.count(), "%d sound levels with their own ids" % Career.count())
 	_check(reachable, "every level can be opened with the stars before it")
-	var last: Dictionary = Career.LEVELS[-1]
+	var last: Dictionary = Career.LEVELS[13]
 	_check(last.get("depot", false) and last.mode == TrainSim.Mode.REALISTIC and last.weather == TripSetup.Weather.RAIN
-			and last.from == 0 and last.to == route.stations.size() - 1, "the last level is a full trip from the depot in the rain")
+			and last.from == 0 and last.to == route.stations.size() - 1, "level 14 is a full trip from the depot in the rain")
+
+	for i in range(14, Career.count()):
+		var trip := Career.setup_for(i)
+		_check(trip.loop and trip.traffic, "level %d is on the loop with other trains" % (i + 1))
+	_check(Career.setup_for(17).depot_end and Career.setup_for(17).mode == TrainSim.Mode.REALISTIC, "the last one ends in the depot")
 
 
 func _unlocks() -> void:
@@ -67,9 +72,26 @@ func _unlocks() -> void:
 		_check(career.is_unlocked(i), "level %d opens when all before it have 3 stars" % (i + 1))
 		career.record(i, 3, 90.0)
 	_clean()
+	career = _load()
+	for i in 9:
+		career.record(i, 2, 70.0)
+	_check(career.is_unlocked(14) and not career.is_unlocked(15) and career.stars(9) == 0, "the first loop level opens after the whole line in easy mode")
+	_clean()
 
 
 func _saving() -> void:
+	# A file of 0.4.0, as that version wrote it, with a number that the engine
+	# reads back a little different.
+	var old := "[career]\n\nversion=1\nlevels=%s\ncheck=\"%s\"\n"
+	var levels := var_to_str({"first_stop": {"stars": 3, "points": snappedf(99.123456, 0.1)}})
+	FileAccess.open(PATH, FileAccess.WRITE).store_string(old % [levels, levels.md5_text()])
+	_check(_load().stars(0) == 3 and _load().best_lap(TrainSim.Mode.EASY) < 0.0, "a career file of 0.4 keeps its stars")
+	var laps := _load()
+	_check(laps.record_lap(TrainSim.Mode.EASY, 78.26) and not laps.record_lap(TrainSim.Mode.EASY, 70.0), "a better lap is kept, a worse one not")
+	_check(is_equal_approx(_load().best_lap(TrainSim.Mode.EASY), 78.3) and _load().stars(0) == 3, "in the same file as the stars")
+	FileAccess.open(PATH, FileAccess.WRITE).store_string(FileAccess.get_file_as_string(PATH).replace("\"easy\": 78", "\"easy\": 99"))
+	_check(_load().best_lap(TrainSim.Mode.EASY) < 0.0 and _load().stars(0) == 3, "a damaged lap does not touch the stars")
+	_clean()
 	var career := _load()
 	career.record(0, 3, 88.0)
 	career.record(1, 2, 70.0)
@@ -117,5 +139,5 @@ func _scoring() -> void:
 	old.save("user://best_test.cfg")
 	_load().record(0, 3, 90.0)
 	_check(TripScore.best(TrainSim.Mode.EASY, "user://best_test.cfg") == 77.0, "old best scores are kept")
-	var setup := Career.setup_for(Career.count() - 1, false)
-	_check(not setup.depot and setup.copy().end_station == 8 and setup.level == Career.count() - 1, "without the depot the last level starts on the platform")
+	var setup := Career.setup_for(13, false)
+	_check(not setup.depot and setup.copy().end_station == 8 and setup.level == 13, "without the depot level 14 starts on the platform")

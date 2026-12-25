@@ -7,7 +7,8 @@ extends Node
 ## the end, watched or skipped, everything is put back.
 ##
 ## Extras for play():
-##   TRIP_START: "station"   the station index, else the sim's next station
+##   TRIP_START: "station"   the station index along the route, else the sim's next station
+##   TRIP_START, ARRIVAL:    "route" the way the train goes, else the southbound line
 ##   UNLOCK:     "item"      rain, fog, night, rush, longer, realistic or depot
 ##               "title"     the name to show, else one made from the item
 
@@ -16,7 +17,7 @@ enum Id { OPENING, TRIP_START, ARRIVAL, BEST_MOMENT, DEPOT, UNLOCK }
 const SUNRISE := 5.75
 const EARLY := 5.0
 const ITEMS := {"rain": "Monsoon rain", "fog": "Winter fog", "night": "Night driving", "rush": "Rush hour",
-		"longer": "Longer route", "realistic": "Realistic driving", "depot": "The Diabari depot"}
+		"longer": "Longer route", "loop": "The loop", "realistic": "Realistic driving", "depot": "The Diabari depot"}
 
 signal finished(id: int)
 
@@ -37,6 +38,8 @@ var _shots: Array[Dictionary] = []
 var _motion := Callable()  # time -> Vector2(front chainage on the train's route, doors)
 var _words := Callable()  # time -> [title, caption, title alpha]
 var _effect := Callable()  # time -> void
+## The train beside the southbound line, for everything that knows only that one.
+var _beside: Main.LineSim
 var _train_route: RouteData
 var _lead: LeadRoute
 var _depot: Depot
@@ -44,6 +47,7 @@ var _own_depot := false
 var _crowd: Node3D
 var _saved := {}
 var _queued := []
+var _first_stop := -1
 var _sim_seen: TrainSim
 var _last_front := 0.0
 
@@ -76,9 +80,12 @@ func play(id: int, extra := {}) -> void:
 	_id = id
 	time = 0.0
 	_save()
-	_route = _main.route
+	_route = extra.get("route", _main.route)
+	if id == Id.BEST_MOMENT and recorder.route != null:
+		_route = recorder.route
 	_train_route = _saved.train_route
 	_stage = TrainSim.new(_route, TrainSim.Mode.EASY)
+	_beside = null if _route == _main.route else Main.LineSim.new(_main.route, TrainSim.Mode.EASY)
 	_stage.doors = TrainSim.Doors.CLOSED
 	_stage.door_fraction = 0.0
 	_shots.clear()
@@ -132,17 +139,40 @@ func _process(delta: float) -> void:
 			_record(delta)
 
 
+## The screen doors beside the film's train, and the signal in front of it. The
+## game puts its own back in the next frame.
+func _show_platform(fraction: float) -> void:
+	var track: Track = _main._track
+	var north := _beside != null
+	var way: int = Main.Leg.NORTH if north else Main.Leg.SOUTH
+	if _lead != null and _train_route == _lead:
+		return
+	for i in _route.stations.size():
+		if absf(_route.stations[i].stop_m - _stage.position_m) < 3.0:
+			track.set_platform_doors(_main.map.station_id(way, i), north, fraction)
+	var ahead := {}
+	for item: Dictionary in _main.map.signals(way):
+		ahead[item.id] = Track.Aspect.RED if item.at_m < _stage.position_m or (item.station >= 0 and fraction > 0.0) else Track.Aspect.GREEN
+	track.set_aspects(ahead)
+
+
 func _record(delta: float) -> void:
 	var sim: TrainSim = _main.sim
-	if sim != _sim_seen:
+	if sim != _sim_seen or (_main._driven != recorder.route and Shift.is_run_leg(_main.leg)):
+		# The turnbacks of the loop are too short to replace the run before them.
+		var is_new := sim != _sim_seen
 		_sim_seen = sim
 		recorder.reset()
+		recorder.route = _main._driven
 		var station_count: int = _main.route.stations.size()
-		sim.station_stopped.connect(func(station: int, error_m: float) -> void:
-			# Not the start, and not the depot's lead, which has one station only.
-			if sim == _sim_seen and station != _main.trip.start_station and station < station_count:
-				recorder.stopped(station, error_m))
-	recorder.add(delta, sim)
+		_first_stop = sim.next_station
+		if is_new:
+			sim.station_stopped.connect(func(station: int, error_m: float) -> void:
+				# Not the start, and no stop on the short legs between two runs.
+				if sim == _sim_seen and station != _first_stop and station < station_count and _main._driven == recorder.route:
+					recorder.stopped(station, error_m))
+	if _main._driven == recorder.route:
+		recorder.add(delta, sim)
 
 
 func _notification(what: int) -> void:
@@ -176,8 +206,15 @@ func advance(delta: float) -> void:
 	var line_m := move.x
 	if _lead != null and _train_route == _lead:
 		line_m = _lead.main_chainage(move.x)
-	else:
-		_main._track.update_from(_stage)
+	elif _beside != null:
+		line_m = _main.map.main_chainage(Main.Leg.NORTH, move.x)
+		_beside.position_m = line_m
+		_beside.speed = _stage.speed
+		_beside.left = _stage.distance_to_stop()
+		_beside.door_fraction = _stage.door_fraction
+		_beside.doors = _stage.doors
+		_beside.next_station = _main.map.station_id(Main.Leg.NORTH, _stage.next_station)
+	_show_platform(move.y)
 	if _effect.is_valid():
 		_effect.call(time)
 
@@ -207,9 +244,9 @@ func advance(delta: float) -> void:
 		city.update_from(line_m)
 	var weather: Node = _main._weather
 	if weather != null:
-		weather.update_from(_stage, camera, CameraRig.View.OUTSIDE, delta)
+		weather.update_from(_beside if _beside != null else _stage, camera, CameraRig.View.OUTSIDE, delta)
 	if _crowd != null:
-		_crowd.update_from(_stage, delta)
+		_crowd.update_from(_beside if _beside != null else _stage, delta)
 	RenderingServer.global_shader_parameter_set(&"train_position", _train_route.transform_at(move.x).origin)
 	if _words.is_valid():
 		var words: Array = _words.call(time)
@@ -313,7 +350,9 @@ func _add_crowd(hour: float) -> void:
 	_main._crowd.visible = false
 	_crowd = load(Main.PEOPLE).new()
 	add_child(_crowd)
-	_crowd.build(_route, _main._view)
+	_crowd.build(_main.route, _main._view)
+	if _beside != null:
+		_crowd.set_leg(_main.map, Main.Leg.NORTH)
 	_crowd.set_trip(hour, _saved.get("weather", 0))
 	_crowd.set_quality(GraphicsQuality.level())
 
@@ -385,7 +424,7 @@ func _arrival() -> void:
 		var left := 1.0 - clampf(t / 5.4, 0.0, 1.0)
 		return Vector2(stop - 80.0 * left * left, smoothstep(5.6, 6.8, t))
 	_words = func(t: float) -> Array:
-		return ["", "Agargaon. Thank you for travelling by metro." if t > 6.0 else "", 0.0]
+		return ["", "%s. Thank you for travelling by metro." % _route.stations[-1].name_en if t > 6.0 else "", 0.0]
 
 
 # --- 4: the best stop again ---

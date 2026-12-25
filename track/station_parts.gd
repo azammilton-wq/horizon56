@@ -38,6 +38,8 @@ const DARK := Color(0.09, 0.10, 0.11)
 const CONCRETE := Color(0.93, 0.92, 0.89)
 const STRIPE := Color(1.55, 1.9, 1.9)
 const GRANITE := Color(1.14, 1.09, 1.03, 0.8)
+const FAR_SHEET := Color(0.88, 0.88, 0.91)
+const FAR_BRICK := Color(0.77, 0.46, 0.41)
 const GRANITE_DARK := Color(0.52, 0.52, 0.54, 0.8)
 
 
@@ -605,8 +607,7 @@ static func _poster(kit: MeshKit, z0: float, z1: float, picture: int) -> void:
 
 
 ## The leaves on one side of every door of a car: -1 towards -Z, 1 towards +Z.
-static func leaves(door_z: Array[float], half: float) -> MeshKit:
-	var kit := MeshKit.new()
+static func leaves(door_z: Array[float], half: float, kit := MeshKit.new()) -> MeshKit:
 	for door in door_z:
 		var a := minf(door, door + half * DOOR_WIDTH / 2.0)
 		var b := a + DOOR_WIDTH / 2.0
@@ -626,8 +627,7 @@ static func leaves(door_z: Array[float], half: float) -> MeshKit:
 
 
 ## Railing from the end of the screen doors to the end of the platform, `long` metres.
-static func fence(long: float) -> ArrayMesh:
-	var kit := MeshKit.new()
+static func fence(long: float, kit: MeshKit) -> void:
 	var p := kit.of("paint")
 	var tone := Color(0.33, 0.34, 0.35)
 	var x := SCREEN_X + 0.12
@@ -640,7 +640,6 @@ static func fence(long: float) -> ArrayMesh:
 	for i in 4:
 		var z := clampf(i * long / 3.0, 0.05, long - 0.05)
 		p.bevel(Vector3(x - 0.03, FLOOR_Y, z - 0.03), Vector3(x + 0.03, FLOOR_Y + 1.12, z + 0.03), 0.008, tone, "y")
-	return kit.mesh()
 
 
 # --- Street entrance: stairs under a green barrel roof ---
@@ -649,8 +648,7 @@ const ENTRY_HALF := 1.75
 const ENTRY_LONG := 17.0
 
 ## Ground at y = 0. The opening is at z = 0 and the stairs climb towards +Z, up to `rise`.
-static func entrance(rise: float) -> MeshKit:
-	var kit := MeshKit.new()
+static func entrance(rise: float, kit: MeshKit) -> void:
 	var c := kit.of("concrete")
 	var g := kit.of("granite")
 	var p := kit.of("paint")
@@ -693,7 +691,6 @@ static func entrance(rise: float) -> MeshKit:
 	var r := kit.of("stainless")
 	for x: float in [-w + 0.1, 0.0, w - 0.1]:
 		r.tube([Vector3(x, 0.49, z0 - 0.3), Vector3(x, 1.40, z0 - 0.3), Vector3(x, 1.42, z0), Vector3(x, rise + 0.95, z1), Vector3(x, rise + 0.95, z1 + 0.4)], 0.022, 7, Color.WHITE)
-	return kit
 
 
 ## The barrel follows the stairs like a wave: level over the opening, then rising.
@@ -753,8 +750,7 @@ static func _line_y(line: Array[Vector2], z: float) -> float:
 
 
 ## Covered bridge from an entrance to the hall, `long` metres towards +X, walking level y = 0.
-static func bridge(long: float) -> ArrayMesh:
-	var kit := MeshKit.new()
+static func bridge(long: float, kit: MeshKit) -> void:
 	var c := kit.of("concrete")
 	var p := kit.of("paint")
 	c.bevel(Vector3(0, -0.55, -1.6), Vector3(long, -0.02, 1.6), 0.03, CONCRETE, "xX")
@@ -773,7 +769,6 @@ static func bridge(long: float) -> ArrayMesh:
 		p.bevel(Vector3(-0.1, 2.60, z - 0.06), Vector3(long + 0.1, 2.82, z + 0.06), 0.01, GREEN)
 	kit.of("roof").quad(Vector3(-0.1, 2.84, 1.62), Vector3(-0.1, 2.84, -1.62), Vector3(long + 0.1, 2.84, -1.62), Vector3(long + 0.1, 2.84, 1.62), Color(0.05, 0.60, 0.38))
 	kit.of("roof").quad(Vector3(-0.1, 2.70, -1.5), Vector3(-0.1, 2.70, 1.5), Vector3(long + 0.1, 2.70, 1.5), Vector3(long + 0.1, 2.70, -1.5), SHEET_UNDER)
-	return kit.mesh()
 
 
 # --- Far view of a whole side ---
@@ -781,7 +776,9 @@ static func bridge(long: float) -> ArrayMesh:
 static func far_side(ground: float) -> ArrayMesh:
 	var kit := MeshKit.new()
 	var long := HALF + ROOF_OVER
-	var roof := kit.of("roof")
+	# Brick, roof sheets, glass and steel are tinted concrete and paint here: from this far
+	# their own textures blur into one tone, and each would cost a draw call.
+	var roof := kit.of("paint")
 	const PARTS := 6
 	for i in PARTS:
 		var xa := lerpf(MID, ROOF_EDGE, float(i) / PARTS)
@@ -789,24 +786,24 @@ static func far_side(ground: float) -> ArrayMesh:
 		var a := Vector3(xa, sheet_y(xa), 0)
 		var b := Vector3(xb, sheet_y(xb), 0)
 		var z := Vector3(0, 0, long)
-		roof.quad(a - z, b - z, b + z, a + z, SHEET_TOP)
-		roof.quad(a + z, b + z, b - z, a - z, SHEET_UNDER * Color(0.6, 0.6, 0.6))
+		roof.quad(a - z, b - z, b + z, a + z, SHEET_TOP * FAR_SHEET)
+		roof.quad(a + z, b + z, b - z, a - z, SHEET_UNDER * FAR_SHEET * Color(0.6, 0.6, 0.6))
 	var p := kit.of("paint")
 	p.box(Vector3(ROOF_EDGE - 0.03, sheet_y(ROOF_EDGE) - 0.3, -long), Vector3(ROOF_EDGE + 0.06, sheet_y(ROOF_EDGE) + 0.1, long), CRIMSON)
 	for s: float in [-1.0, 1.0]:
 		_gable(kit, s * long, s)
-		_wall_facing(kit.of("brick"), Transform3D.IDENTITY, s, MID, 6.5, -6.35, -0.35, Color.WHITE)
-		_wall_facing(kit.of("brick"), Transform3D.IDENTITY, s, EDGE, 6.5, -0.35, 0.98, Color.WHITE)
-	var b := kit.of("brick")
-	b.box(Vector3(6.3, -0.55, -HALF), Vector3(BACK, 2.3, HALF), Color.WHITE)
-	b.box(Vector3(6.3, -3.0, -HALF), Vector3(BACK, -0.55, HALF), Color.WHITE, "Y")
-	b.box(Vector3(6.3, -6.35, -HALF), Vector3(BACK, -5.4, HALF), Color.WHITE)
-	kit.of("gloss").box(Vector3(6.3, -5.4, -HALF), Vector3(6.45, -3.0, HALF), Color(0.18, 0.24, 0.26), "yYx")
+		_wall_facing(kit.of("concrete"), Transform3D.IDENTITY, s, MID, 6.5, -6.35, -0.35, FAR_BRICK)
+		_wall_facing(kit.of("concrete"), Transform3D.IDENTITY, s, EDGE, 6.5, -0.35, 0.98, FAR_BRICK)
+	var b := kit.of("concrete")
+	b.box(Vector3(6.3, -0.55, -HALF), Vector3(BACK, 2.3, HALF), FAR_BRICK)
+	b.box(Vector3(6.3, -3.0, -HALF), Vector3(BACK, -0.55, HALF), FAR_BRICK, "Y")
+	b.box(Vector3(6.3, -6.35, -HALF), Vector3(BACK, -5.4, HALF), FAR_BRICK)
+	kit.of("paint").box(Vector3(6.3, -5.4, -HALF), Vector3(6.45, -3.0, HALF), Color(0.20, 0.27, 0.30), "yYx")
 	var c := kit.of("concrete")
 	c.box(Vector3(MID, HALL_LOW, -HALF), Vector3(6.75, -6.35, HALF), CONCRETE)
 	c.box(Vector3(EDGE, 0.8, -HALF), Vector3(6.3, FLOOR_Y, HALF), CONCRETE)
 	c.quad(Vector3(2.05, Track.BASE_Y, -HALF), Vector3(2.05, 0.80, -HALF), Vector3(2.05, 0.80, HALF), Vector3(2.05, Track.BASE_Y, HALF), Color(0.8, 0.79, 0.77, 0.55))
-	kit.of("stainless").box(Vector3(SCREEN_X, FLOOR_Y, -59.5), Vector3(SCREEN_X + 0.3, SCREEN_TOP, 59.5), Color(0.8, 0.8, 0.8), "y")
+	kit.of("paint").box(Vector3(SCREEN_X, FLOOR_Y, -59.5), Vector3(SCREEN_X + 0.3, SCREEN_TOP, 59.5), Color(0.56, 0.56, 0.57), "y")
 	for i in 13:
 		var z := (i - 6) * BAY
 		c.box(Vector3(6.15, ground, z - 0.45), Vector3(6.95, 2.42, z + 0.45), CONCRETE, "y")

@@ -354,7 +354,7 @@ func test_update() -> void:
 	hud.update_from(sim, route)
 	check(not hud._ruler.visible, "the ruler only shows in the last 20 m")
 	var from: float = route.stations[2]["stop_m"]
-	check(is_equal_approx(hud._place_on_line((from + route.stations[3]["stop_m"]) * 0.5, route), 2.5), "the train is drawn between two stations")
+	check(is_equal_approx(hud.place_on_line((from + route.stations[3]["stop_m"]) * 0.5, route), 2.5), "the train is drawn between two stations")
 	hud.notch_selected.disconnect(sim.set_notch)
 	took()
 

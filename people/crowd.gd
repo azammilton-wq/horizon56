@@ -8,6 +8,9 @@ extends Node3D
 ##
 ## on_board and waiting_at() count passengers and do not depend on the graphics level.
 ## Lower levels only draw fewer of them.
+##
+## Stations are counted along the whole line, and update_from() wants the train as the
+## present main line sees it, whichever way it goes. set_leg() says which way that is.
 
 const PLATFORM := 6  # first platform frame
 ## People drawn at most, by graphics level.
@@ -55,6 +58,12 @@ var people: Array[Person] = []
 var view: CrowdView
 ## Time of the last update in milliseconds, for the tests.
 var spent := 0.0
+
+var _last_stop := -1  # the platform where everybody has to get off
+var _north := false
+var _turned := false  # the train changed ends or tracks: it did not jump
+var _more_wait := 0.0
+var _in_service := true  # on the line, not on the points or in the depot
 
 var _route: RouteData
 var _train: TrainView
@@ -109,6 +118,25 @@ func set_trip(hour: float, weather: int) -> void:
 	_fresh = true
 
 
+## Call when the train goes on to another leg, also with the doors open. On the way to a
+## turnback mark or into the depot everybody gets off first, and nobody rides along.
+func set_leg(map: LineMap, leg: int) -> void:
+	_turned = true
+	_in_service = leg == LineMap.Leg.SOUTH or leg == LineMap.Leg.NORTH
+	_last_stop = -1
+	var north := map.is_northbound(leg)
+	if north == _north:
+		return
+	_north = north
+	# The platforms change roles: the near one is now on the other side.
+	for halt in _halts:
+		for i in range(people.size() - 1, -1, -1):
+			if people[i].frame == halt.frame or people[i].frame == halt.frame + 1:
+				_remove(people[i])
+		halt.index = -1
+	_ready_for = -1
+
+
 func set_quality(level: int) -> void:
 	if level == _level and view.level == level:
 		return
@@ -134,11 +162,17 @@ func waiting_at(index: int) -> int:
 func update_from(sim: TrainSim, delta: float) -> void:
 	var began := Time.get_ticks_usec()
 	var m := sim.position_m
-	if _fresh or absf(m - _last_m) > 30.0:
+	if _fresh or (absf(m - _last_m) > 30.0 and not _turned):
 		_start(sim)
+	_turned = false
 	_last_m = m
 	_next = sim.next_station
-	_open_station(_route.next_station_index(m))
+	if not _in_service:
+		if sim.doors != TrainSim.Doors.CLOSED:
+			_last_stop = _next
+		elif on_board > 0:
+			_empty_train()
+	_open_station(_station_ahead(m))
 	for i in _bodies.size():
 		_frames[i] = _bodies[i].global_transform
 	_watch_doors(sim, delta)
@@ -179,9 +213,41 @@ func _start(sim: TrainSim) -> void:
 	_eye = Transform3D.IDENTITY.translated(Vector3.UP * 1.0e6)
 	for i in _bodies.size():
 		_frames[i] = _bodies[i].global_transform
-	var next := _route.next_station_index(sim.position_m)
-	_fill_train(LOAD[clampi(next, 0, LOAD.size() - 1)] if next >= 0 else 0.3)
+	var next := _station_ahead(sim.position_m)
+	if _in_service:
+		_fill_train(LOAD[clampi(_step_of(next), 0, LOAD.size() - 1)] if next >= 0 else 0.3)
 	_open_station(next)
+
+
+## The first station that is not yet behind the train, or -1.
+func _station_ahead(m: float) -> int:
+	if not _north:
+		return _route.next_station_index(m)
+	for i in range(_route.stations.size() - 1, -1, -1):
+		var info := _route.stations[i]
+		if float(info.platform_start_m) + float(info.platform_end_m) - float(info.stop_m) <= m + RouteData.STATION_PASSED_M:
+			return i
+	return -1
+
+
+## The how-manieth stop of this direction a station is.
+func _step_of(index: int) -> int:
+	return _route.stations.size() - 1 - index if _north else index
+
+
+func _is_last(index: int) -> bool:
+	return index == _last_stop or _step_of(index) >= _route.stations.size() - 1
+
+
+## Nobody rides over the points or into the depot.
+func _empty_train() -> void:
+	for i in range(people.size() - 1, -1, -1):
+		if people[i].frame < PLATFORM:
+			_remove(people[i])
+	_riders = 0
+	for gate in _gates:
+		gate.leave.clear()
+		gate.board.clear()
 
 
 func _busy(index: int) -> float:
@@ -222,7 +288,9 @@ static func _shyness(spot: CrowdSpot) -> float:
 func _open_station(index: int) -> void:
 	if index < 0 or _halts[0].index == index or _halts[1].index == index:
 		return
-	var halt := _halts[0] if _halts[0].index < _halts[1].index else _halts[1]
+	var first := _halts[0].index
+	var second := _halts[1].index
+	var halt := _halts[0] if first < 0 or (second >= 0 and absi(first - index) >= absi(second - index)) else _halts[1]
 	for i in range(people.size() - 1, -1, -1):
 		if people[i].frame == halt.frame or people[i].frame == halt.frame + 1:
 			_remove(people[i])
@@ -230,8 +298,8 @@ func _open_station(index: int) -> void:
 	_mark_places(halt, index)
 	var info := _route.stations[index]
 	var station := _route.transform_at((info.platform_start_m + info.platform_end_m) / 2.0)
-	_frames[halt.frame] = station * StationBuilder.side(false)
-	_frames[halt.frame + 1] = station * StationBuilder.side(true)
+	_frames[halt.frame] = station * StationBuilder.side(_north)
+	_frames[halt.frame + 1] = station * StationBuilder.side(not _north)
 	_fill_platform(halt.near, roundi(SHOWN_WAITING[_level] * _busy(index)), halt.frame, true)
 	_fill_platform(halt.opposite, roundi(SHOWN_OPPOSITE[_level] * _busy(index)), halt.frame + 1, false)
 
@@ -356,6 +424,14 @@ func _watch_doors(sim: TrainSim, delta: float) -> void:
 		elif sim.doors == TrainSim.Doors.CLOSING:
 			_doors_close(halt)
 		_last_doors = sim.doors
+	if halt != null and sim.doors == TrainSim.Doors.OPEN and halt.index == _last_stop:
+		# Everybody has to leave, so more come to the doors as the first ones go.
+		_more_wait -= delta
+		if _more_wait <= 0.0:
+			_more_wait = 0.25
+			_ready_car = (_ready_car + 1) % TrainView.CARS
+			_get_ready(halt.index, _ready_car)
+			_ready_car += TrainView.CARS
 	if halt == null or sim.doors != TrainSim.Doors.OPEN or absf(sim.distance_to_stop()) > MOST_ERROR:
 		return
 	# Not all doors in the same frame.
@@ -368,9 +444,10 @@ func _watch_doors(sim: TrainSim, delta: float) -> void:
 func _get_ready(index: int, car: int) -> void:
 	var riders: Array[Person] = []
 	for p in people:
-		if p.frame == car and p.does == Person.Does.REST and p.spot != null:
+		if p.frame == car and p.does == Person.Does.REST and p.spot != null and (p.door < 0 or not _gates[p.door].leave.has(p)):
 			riders.append(p)
-	var wanted := floori(riders.size() * CrowdCast.LEAVING[index % CrowdCast.LEAVING.size()] + _rng.randf())
+	var share := 1.0 if index == _last_stop else CrowdCast.LEAVING[_step_of(index) % CrowdCast.LEAVING.size()]
+	var wanted := floori(riders.size() * share + _rng.randf())
 	_shuffle(riders)
 	for p in riders:
 		if wanted <= 0:
@@ -405,7 +482,7 @@ func _doors_open(halt: Halt, sim: TrainSim) -> void:
 	for gate in _gates:
 		gate.board.clear()
 		gate.wait = _rng.randf_range(0.0, 0.6)
-	if halt == null or sim.next_station >= _route.stations.size() - 1:
+	if halt == null or _is_last(sim.next_station):
 		return  # nobody boards at the last station
 	for spot in halt.near:
 		if spot.kind == CrowdSpot.Kind.QUEUE and spot.taken != null and spot.taken.does == Person.Does.REST \
@@ -440,6 +517,7 @@ func _let_through(door: int, halt: Halt, delta: float) -> void:
 		gate.leave.pop_front()
 		gate.wait = GAP + (0.75 if gate.leave.is_empty() else 0.0)
 		if p.spot != null:
+			p.spot.taken = null
 			p.spot = null
 		_change_frame(p, halt.frame)
 		var way := PackedVector3Array([Vector3(0.95, CrowdPlaces.FLOOR, z1), Vector3(1.50, CrowdPlaces.FLOOR, z1),

@@ -1,6 +1,6 @@
 """Speaks the announcements and the crowd murmur with Kokoro-82M, a neural voice that runs offline.
 
-python3 audio/tools/make_voice.py <folder with kokoro-v1.0.onnx and voices-v1.0.bin> [voice|crowd] [--check <faster-whisper model>]
+python3 audio/tools/make_voice.py <folder with kokoro-v1.0.onnx and voices-v1.0.bin> [voice|crowd] [--check <faster-whisper model>] [--only <names>]
 
 Needs kokoro-onnx, scipy, soundfile and ffmpeg. The model files are at
 github.com/thewh1teagle/kokoro-onnx, release model-files-v1.0.
@@ -33,7 +33,7 @@ GAP = "plˈiz mˈInd ðə ɡˈæp."
 
 
 def lines():
-    """File name, words, phonemes."""
+    """File name, words, phonemes. The numbers are places in STATIONS, for both ways."""
     last = len(STATIONS) - 1
     for i, (name, sound) in enumerate(STATIONS):
         if i < last:
@@ -43,6 +43,12 @@ def lines():
             if i < last:
                 yield f"arrive_{i}", f"Arriving at {name}. Please mind the gap.", f"{ARRIVE} {sound}. {GAP}"
     yield f"arrive_{last}", f"Arriving at {STATIONS[last][0]}, the last stop. Thank you for travelling.", f"{ARRIVE} {STATIONS[last][1]}, ðə lˈæst stˈɑp. θˈæŋk ju fɔɹ tɹˈævəlɪŋ."
+    for i in range(1, last + 1):
+        name, sound = STATIONS[i]
+        yield f"start_north_{i}", f"This is {name}. This train goes to {STATIONS[0][0]}.", f"ðɪs ɪz {sound}. ðɪs tɹˈAn ɡˈOz tə {STATIONS[0][1]}."
+    yield "next_0", f"The next station is {STATIONS[0][0]}.", f"{NEXT} {STATIONS[0][1]}."
+    yield "arrive_0", f"Arriving at {STATIONS[0][0]}, the last stop. Thank you for travelling.", f"{ARRIVE} {STATIONS[0][1]}, ðə lˈæst stˈɑp. θˈæŋk ju fɔɹ tɹˈævəlɪŋ."
+    yield "ends_here", "This train ends here. Please leave the train.", "ðɪs tɹˈAn ˈɛndz hˈɪɹ. plˈiz lˈiv ðə tɹˈAn."
     yield "doors_closing", "Doors closing. Please stand clear.", "dˈɔɹz klˈOzɪŋ. plˈiz stˈænd klˈɪɹ."
 
 
@@ -64,12 +70,14 @@ def speaker(x):
     return fade(np.concatenate([x, np.zeros(2400)]) + 0.10 * wet, R, 0.005, 0.08)
 
 
-def speech(kokoro, check):
+def speech(kokoro, check, only):
     heard = None
     if check:
         from faster_whisper import WhisperModel
         heard = WhisperModel(check, device="cpu", compute_type="int8", cpu_threads=4)
     for name, words, sound in lines():
+        if only and name not in only.split(","):
+            continue
         x, _ = kokoro.create(sound, voice=VOICE, speed=SPEED, lang="en-us", is_phonemes=True)
         save(f"voice/{name}", speaker(trim(x)), R, -16, 4, -1.5)
         if heard:
@@ -111,9 +119,10 @@ if __name__ == "__main__":
     parser.add_argument("models", type=Path)
     parser.add_argument("what", nargs="?", choices=["voice", "crowd"])
     parser.add_argument("--check")
+    parser.add_argument("--only", help="names of some announcements, with commas between them")
     args = parser.parse_args()
     engine = Kokoro(str(args.models / "kokoro-v1.0.onnx"), str(args.models / "voices-v1.0.bin"))
     if args.what != "crowd":
-        speech(engine, args.check)
+        speech(engine, args.check, args.only)
     if args.what != "voice":
         crowd(engine)

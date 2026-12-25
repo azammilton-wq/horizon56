@@ -33,6 +33,8 @@ func _run() -> void:
 		await process_frame
 	_main.set_process(false)
 	_hud = _main.get_node("Hud")
+	# The other trains have tests of their own.
+	_main.settings.traffic = false
 	if not OS.get_cmdline_user_args().has("short"):
 		_back_button()
 		await _levels()
@@ -88,6 +90,8 @@ func _back_button() -> void:
 func _levels() -> void:
 	var all := true
 	for i in Career.count():
+		if Career.LEVELS[i].get("loop", false):
+			continue  # driven in tests/test_loop_easy.gd and test_loop_realistic.gd
 		_hud._show(Hud.Screen.START)
 		for k in i:
 			_main.career.results[Career.LEVELS[k].id] = {"stars": 3, "points": 90.0}
@@ -123,9 +127,9 @@ func _levels() -> void:
 				await _step(5.0)
 		var ok: bool = _main.state == Main.State.FINISHED and _hud.screen == Hud.Screen.RESULT and _main.stops.size() == level.to - level.from
 		if not ok:
-			print("level %d: state %d screen %d, %d stops" % [i + 1, _main.state, _hud.screen, _main.stops.size()])
+			print("level %d: state %d screen %d, %d stops %s" % [i + 1, _main.state, _hud.screen, _main.stops.size(), _hud._failed_text])
 		all = all and ok
-	_check(all, "all %d levels start, finish and show their result" % Career.count())
+	_check(all, "all single trip levels start, finish and show their result")
 	_check(_main.career.stars(0) > 0 and Career.load_saved().total_stars() > 0, "the stars are saved")
 
 

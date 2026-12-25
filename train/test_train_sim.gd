@@ -14,6 +14,8 @@ var _route: RouteData
 func _init() -> void:
 	_route = RouteData.load_default()
 	_test_start_and_doors()
+	_test_red_signal()
+	_test_marks()
 	_test_acceleration_and_braking()
 	_test_frame_independence()
 	_test_long_section()
@@ -72,6 +74,82 @@ func _train(mode: int, station: int, at: float, speed := 0.0) -> TrainSim:
 
 func _stop_m(index: int) -> float:
 	return _route.stations[index].stop_m
+
+
+func _test_red_signal() -> void:
+	# Easy mode: go held or released, dry or wet, the help stops about 10 m before the red.
+	for go: bool in [true, false]:
+		for grip: float in [1.0, 0.75]:
+			var sim := _train(EASY, 3, 1500.0, 22.0)
+			sim.grip = grip
+			sim.authority_m = 2130.0
+			sim.set_go(go)
+			var time := _run_until(sim, func() -> bool: return sim.speed == 0.0)
+			var left := 2130.0 - sim.position_m
+			_check(left > 7.0 and left < 14.0 and sim.signal_help and sim.emergency_reason == "",
+					"easy, go %s, grip %.2f: stops %.1f m before the red signal after %.0f s, braking at most %.2f" % [go, grip, left, time, sim.harshest_brake])
+			sim.set_go(true)
+			_run(sim, 5.0)
+			_check(sim.speed == 0.0, "go does nothing at the red signal")
+			sim.authority_m = INF
+			_run(sim, 5.0)
+			_check(sim.speed > 2.0 and not sim.signal_help, "go works again at green")
+	# At the platform the red departure signal keeps the train where it is.
+	var stand := _train(EASY, 1, _stop_m(0))
+	stand.authority_m = _route.stations[0].platform_end_m + 6.0
+	stand.set_go(true)
+	_run(stand, 5.0)
+	_check(stand.position_m == _stop_m(0), "a red departure signal keeps the train at the marker")
+	# A signal behind the marker does not spoil the stop at the station.
+	var stop := _train(EASY, 3, 2300.0, 15.0)
+	stop.authority_m = _route.stations[3].platform_end_m + 6.0
+	_run_until(stop, func() -> bool: return stop.speed == 0.0)
+	_check(absf(stop.distance_to_stop()) < 2.0, "the stop is as good with a red departure signal (%.2f m)" % -stop.distance_to_stop())
+	# Realistic mode: the driver brakes, or passes it.
+	var real := _train(REALISTIC, 3, 1500.0, 15.0)
+	real.authority_m = 1600.0
+	var passed: Array[int] = [0]
+	real.passed_red.connect(func() -> void: passed[0] += 1)
+	_run_until(real, func() -> bool: return real.speed == 0.0)
+	_check(passed[0] == 1 and real.harshest_brake > 1.2 and real.position_m > 1600.0, "realistic: passing red brings the emergency brake once")
+
+
+func _test_marks() -> void:
+	var map := LineMap.new(_route)
+	for leg: int in [LineMap.Leg.TAIL_SOUTH, LineMap.Leg.TAIL_NORTH, LineMap.Leg.DEPOT_IN]:
+		for go: bool in [true, false]:
+			var sim := TrainSim.new(map.route(leg), EASY)
+			sim.doors = TrainSim.Doors.CLOSED
+			sim.door_fraction = 0.0
+			sim.position_m = map.start_m(leg)
+			var reached: Array[int] = [0]
+			sim.mark_reached.connect(func(_i: int) -> void: reached[0] += 1)
+			sim.set_go(true)
+			_run(sim, 8.0)
+			sim.set_go(go)
+			_run(sim, 300.0)
+			var past := -sim.distance_to_stop()
+			_check(sim.at_mark() and reached[0] == 1 and past > -1.0 and past < 2.0 and not sim.can_open_doors() and not sim.trip_finished,
+					"leg %d, go %s: stands %.2f m from the mark, doors shut, trip not over" % [leg, go, past])
+	var fast := TrainSim.new(map.route(LineMap.Leg.TAIL_SOUTH), REALISTIC)
+	fast.doors = TrainSim.Doors.CLOSED
+	fast.set_notch(1)
+	fast.position_m = map.start_m(LineMap.Leg.TAIL_SOUTH)
+	_run(fast, 120.0)
+	_check(fast.speed == 0.0 and fast.position_m < map.route(LineMap.Leg.TAIL_SOUTH).total_length - 0.5 and not fast.trip_finished,
+			"realistic: the emergency brake holds the train off the buffer stop (%.1f m left)" % (map.route(LineMap.Leg.TAIL_SOUTH).total_length - fast.position_m))
+	# The loop: the last station does not end the trip, and the doors close again.
+	var sim := _train(EASY, _route.stations.size() - 1, _stop_m(_route.stations.size() - 1))
+	sim.ends_trip = false
+	sim.press_doors()
+	_run(sim, 20.0)
+	sim.press_doors()
+	_run(sim, 5.0)
+	_check(not sim.trip_finished and sim.doors == TrainSim.Doors.CLOSED, "in the loop the doors close again at the last station")
+	sim.change_route(map.route(LineMap.Leg.TAIL_SOUTH), map.start_m(LineMap.Leg.TAIL_SOUTH), 0)
+	sim.set_go(true)
+	_run(sim, 200.0)
+	_check(sim.at_mark(), "and the train goes on to the turnback")
 
 
 func _test_start_and_doors() -> void:

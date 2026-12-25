@@ -50,6 +50,7 @@ func _init() -> void:
 	_check(_write("[game]\nfps=1000\n").fps == fresh.fps, "only 30 or 60 FPS")
 	var part := _write("[game]\nvibration=false\n")
 	_check(not part.vibration and part.fps == fresh.fps and part.volumes == fresh.volumes, "missing lines keep their defaults")
+	_check(part.traffic and not _write("[game]\ntraffic=false\n").traffic, "a file of 0.4 has the other trains on, and they can be switched off")
 	DirAccess.remove_absolute(PATH)
 
 	var setup := TripSetup.new()

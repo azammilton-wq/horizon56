@@ -11,6 +11,9 @@ extends RefCounted
 enum Switch { BATTERY, KEY, PANTOGRAPH, COMPRESSOR, REVERSER, HEADLIGHTS, WIPERS, BRAKE_TEST, VIGILANCE }
 enum Step { BATTERY, KEY, PANTOGRAPH, AIR, REVERSER, HEADLIGHTS, BRAKE_TEST, DONE }
 
+## Changing ends: this cab is shut down, the driver walks, the other one is set up.
+enum Turn { NONE, REVERSER_OFF, KEY_OUT, WALK, KEY_IN, REVERSER_ON, HEADLIGHTS }
+
 signal changed(control: int)
 signal alarm(text: String)
 
@@ -34,6 +37,8 @@ var brake_pressure := 0.0
 var pantograph_up := 0.0
 var compressor_running := false
 var brake_tested := false
+## Where the change of ends has got to.
+var turn := Turn.NONE
 
 var _values: Array[float] = []
 var _latched := false
@@ -103,6 +108,8 @@ func set_control(control: int, value: float) -> void:
 	elif control == Switch.KEY and value == 0.0:
 		_put(Switch.REVERSER, 0.0)
 		_latched = false
+	if turn != Turn.NONE:
+		_next_turn()
 
 
 func _refusal(control: int, value: float) -> String:
@@ -176,6 +183,72 @@ func step_text(s: int) -> String:
 				return "Check the brake pressure, then release" if _full_reached else "Brake applying"
 			return "Brake test: apply full service"
 	return "Ready to drive"
+
+
+# --- Changing ends ---
+
+## The train stands at the turnback mark and the driver has to go to the other cab.
+func begin_turn() -> void:
+	if turn == Turn.NONE:
+		turn = Turn.REVERSER_OFF
+		_next_turn()
+
+
+## The driver has walked: the cab is dark, with the brake on by the lost key.
+func arrive_in_cab() -> void:
+	if turn != Turn.WALK:
+		return
+	_put(Switch.HEADLIGHTS, 0.0)
+	_put(Switch.WIPERS, 0.0)
+	turn = Turn.KEY_IN
+	poke()
+
+
+func turn_text() -> String:
+	match turn:
+		Turn.REVERSER_OFF:
+			return "Set the reverser to off"
+		Turn.KEY_OUT:
+			return "Take the key out"
+		Turn.WALK:
+			return "Press CHANGE ENDS to walk to the other cab"
+		Turn.KEY_IN:
+			return "Put the key in"
+		Turn.REVERSER_ON:
+			return "Set the reverser to forward"
+		Turn.HEADLIGHTS:
+			return "Switch the headlights on"
+	return ""
+
+
+## The switch to touch now, -1 for none.
+func turn_switch() -> int:
+	match turn:
+		Turn.REVERSER_OFF, Turn.REVERSER_ON:
+			return Switch.REVERSER
+		Turn.KEY_OUT, Turn.KEY_IN:
+			return Switch.KEY
+		Turn.HEADLIGHTS:
+			return Switch.HEADLIGHTS
+	return -1
+
+
+## Moves past every step that is done, in whatever order it was done.
+func _next_turn() -> void:
+	if turn == Turn.REVERSER_OFF and _values[Switch.REVERSER] == 0.0:
+		turn = Turn.KEY_OUT
+	if turn == Turn.KEY_OUT and _values[Switch.KEY] == 0.0:
+		turn = Turn.WALK
+	elif turn == Turn.WALK and _values[Switch.KEY] > 0.0:
+		turn = Turn.REVERSER_OFF
+		_next_turn()
+		return
+	if turn == Turn.KEY_IN and _values[Switch.KEY] > 0.0:
+		turn = Turn.REVERSER_ON
+	if turn == Turn.REVERSER_ON and _values[Switch.REVERSER] > 0.0:
+		turn = Turn.HEADLIGHTS
+	if turn == Turn.HEADLIGHTS and _values[Switch.HEADLIGHTS] > 0.0:
+		turn = Turn.NONE
 
 
 ## The headlights are asked for when starting, not while driving.

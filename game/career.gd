@@ -3,7 +3,12 @@ extends RefCounted
 ## The career: its levels, the stars won and the file that keeps them.
 ##
 ## A level needs the one before it passed with at least one star, and a total
-## of stars. Free drive and the scored trip are always open.
+## of stars. The loop levels follow the whole line instead of the last realistic
+## level, so a player who likes easy mode reaches them too. Free drive and the
+## scored trip are always open.
+##
+## The best laps of the loop are kept in the same file, in a part of their own
+## that earlier versions of the game do not read.
 ##
 ## The file is written to a second file first and the old good one is kept as a
 ## backup. A damaged file is read from the backup. A file from a newer version
@@ -56,10 +61,20 @@ const LEVELS: Array[Dictionary] = [
 			"goal": Goal.POINTS, "limits": [35.0, 55.0, 75.0], "need": 22},
 	{"id": "first_train", "title": "Monsoon night", "from": 0, "to": 8, "mode": HARD, "weather": RAIN, "hour": 21.5,
 			"goal": Goal.POINTS, "limits": [30.0, 55.0, 75.0], "need": 25, "depot": true},
+	{"id": "change_ends", "title": "Change ends", "from": 7, "to": 7, "mode": EASY, "weather": CLEAR, "hour": 11.0,
+			"goal": Goal.POINTS, "limits": [40.0, 65.0, 80.0], "need": 14, "loop": true, "after": "whole_line"},
+	{"id": "one_lap", "title": "One lap", "from": 0, "to": 0, "mode": EASY, "weather": CLEAR, "hour": 13.0,
+			"goal": Goal.POINTS, "limits": [45.0, 70.0, 85.0], "need": 16, "loop": true},
+	{"id": "rush_lap", "title": "Rush hour lap", "from": 0, "to": 0, "mode": EASY, "weather": CLEAR, "hour": 17.0,
+			"goal": Goal.POINTS, "limits": [45.0, 70.0, 85.0], "need": 18, "loop": true},
+	{"id": "last_train", "title": "Last train home", "from": 0, "to": 0, "mode": HARD, "weather": RAIN, "hour": 22.0,
+			"goal": Goal.POINTS, "limits": [30.0, 55.0, 75.0], "need": 28, "loop": true, "depot_end": true, "after": "first_train"},
 ]
 
 ## Level id to {"stars": int, "points": float}.
 var results: Dictionary = {}
+## Best points of a full lap, by the name of the mode.
+var best_laps: Dictionary = {}
 ## True after loading a file of a newer version: nothing is written.
 var read_only := false
 
@@ -82,6 +97,7 @@ static func load_saved(path: String = FILE, backup: String = BACKUP) -> Career:
 			push_warning("The career file cannot be read, so the backup is used")
 	if not found.is_empty():
 		out.results = found.results
+		out.best_laps = found.laps
 		out.read_only = found.version > VERSION
 	return out
 
@@ -98,7 +114,7 @@ static func _read(path: String) -> Dictionary:
 	if not version is int or version < 1 or not stored is Dictionary:
 		return {}
 	# A newer version may mark its file in another way.
-	if version == VERSION and str(file.get_value("career", "check", "")) != _check_of(stored):
+	if version == VERSION and not _is_whole(path, "levels", stored, str(file.get_value("career", "check", ""))):
 		return {}
 	var out := {}
 	for level in LEVELS:
@@ -109,7 +125,32 @@ static func _read(path: String) -> Dictionary:
 		var points: Variant = row.get("points", 0.0)
 		if (stars is int or stars is float) and (points is int or points is float) and is_finite(float(points)):
 			out[level.id] = {"stars": clampi(int(stars), 0, 3), "points": clampf(float(points), 0.0, 100.0)}
-	return {"version": version, "results": out}
+	return {"version": version, "results": out, "laps": _read_laps(path, file)}
+
+
+## Files of earlier versions have no laps. Damaged ones lose only the laps.
+static func _read_laps(path: String, file: ConfigFile) -> Dictionary:
+	var stored: Variant = file.get_value("loop", "best_laps", {})
+	var out := {}
+	if not stored is Dictionary or not _is_whole(path, "best_laps", stored, str(file.get_value("loop", "check", ""))):
+		return out
+	for key: String in ["easy", "realistic"]:
+		var value: Variant = stored.get(key, -1.0)
+		if (value is float or value is int) and is_finite(float(value)) and float(value) >= 0.0:
+			out[key] = minf(float(value), 100.0)
+	return out
+
+
+## True when a stored value is what was written. The engine writes 99.1 as
+## 99.10000000000001 and reads it back as 99.1, so the check is made on the text
+## of the file too. Files of 0.4 with such a number were taken for damaged.
+static func _is_whole(path: String, key: String, stored: Dictionary, check: String) -> bool:
+	if check == _check_of(stored):
+		return true
+	var text := FileAccess.get_file_as_string(path)
+	var from := text.find("\n%s=" % key)
+	var to := text.find("\ncheck=", from)
+	return from >= 0 and to > from and text.substr(from + key.length() + 2, to - from - key.length() - 2).md5_text() == check
 
 
 static func _check_of(levels: Dictionary) -> String:
@@ -123,6 +164,8 @@ func save() -> bool:
 	file.set_value("career", "version", VERSION)
 	file.set_value("career", "levels", results)
 	file.set_value("career", "check", _check_of(results))
+	file.set_value("loop", "best_laps", best_laps)
+	file.set_value("loop", "check", _check_of(best_laps))
 	var fresh := _path + ".new"
 	if file.save(fresh) != OK:
 		return false
@@ -152,7 +195,15 @@ func is_unlocked(index: int) -> bool:
 	if index >= count():
 		return false
 	# A level already won stays open, whatever the rules become.
-	return stars(index) > 0 or (stars(index - 1) > 0 and total_stars() >= int(LEVELS[index].need))
+	return stars(index) > 0 or (stars(before(index)) > 0 and total_stars() >= int(LEVELS[index].need))
+
+
+## The level that has to be passed before this one.
+static func before(index: int) -> int:
+	for i in count():
+		if LEVELS[i].id == LEVELS[index].get("after", ""):
+			return i
+	return index - 1
 
 
 ## The level to offer first: the furthest open one.
@@ -169,15 +220,29 @@ func record(index: int, won: int, scored: float) -> Dictionary:
 	var open: Array[bool] = []
 	for i in count():
 		open.append(is_unlocked(i))
-	var before := stars(index)
+	var had := stars(index)
 	if won > 0:
-		results[LEVELS[index].id] = {"stars": maxi(before, won), "points": snappedf(maxf(points(index), scored), 0.1)}
+		results[LEVELS[index].id] = {"stars": maxi(had, won), "points": snappedf(maxf(points(index), scored), 0.1)}
 		save()
 	var unlocked: Array[int] = []
 	for i in count():
 		if is_unlocked(i) and not open[i]:
 			unlocked.append(i)
-	return {"unlocked": unlocked, "better": won > before}
+	return {"unlocked": unlocked, "better": won > had}
+
+
+## Best points of a full lap in a mode, or -1.
+func best_lap(mode: int) -> float:
+	return float(best_laps.get("easy" if mode == EASY else "realistic", -1.0))
+
+
+## Keeps a lap that beats the best one. Returns true when it does.
+func record_lap(mode: int, scored: float) -> bool:
+	if scored <= best_lap(mode):
+		return false
+	best_laps["easy" if mode == EASY else "realistic"] = snappedf(scored, 0.1)
+	save()
+	return true
 
 
 ## The trip of a level. Without the depot the last level starts on the platform.
@@ -191,6 +256,9 @@ static func setup_for(index: int, depot_available := true) -> TripSetup:
 	out.start_station = level.from
 	out.end_station = level.to
 	out.depot = depot_available and level.get("depot", false)
+	out.loop = level.get("loop", false)
+	out.depot_end = level.get("depot_end", false)
+	out.traffic = out.loop
 	return out
 
 
@@ -199,6 +267,8 @@ static func item_of(index: int) -> String:
 	var level: Dictionary = LEVELS[index]
 	if level.get("depot", false):
 		return "depot"
+	if level.get("loop", false):
+		return "loop"
 	if level.mode == TrainSim.Mode.REALISTIC and LEVELS[index - 1].mode != TrainSim.Mode.REALISTIC:
 		return "realistic"
 	if level.weather != CLEAR:
@@ -222,7 +292,7 @@ static func rate(index: int, score: TripScore, failed := false) -> int:
 				return 0
 			value = maxf(value, absf(row.error_m))
 	elif level.goal == Goal.TIME:
-		if score.rows.is_empty() or score.rows[-1].missed or score.rows[-1].index != int(level.to):
+		if score.rows.is_empty() or score.rows[-1].missed or score.rows.size() != score.planned:
 			return 0
 		value = maxf(score.rows[-1].late_s, 0.0)
 	var won := 0

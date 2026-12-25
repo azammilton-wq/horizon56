@@ -123,6 +123,8 @@ func _refresh() -> void:
 		if (step == CabSystems.Step.PANTOGRAPH and _systems.state(lit) > 0.0) \
 				or (step == CabSystems.Step.BRAKE_TEST and _systems.state(lit) > 0.0 and not _systems.brake_tested):
 			lit = -1
+	if _systems.turn != CabSystems.Turn.NONE:
+		lit = _systems.turn_switch()
 	if _systems.state(CabSystems.Switch.VIGILANCE) > 0.0:
 		lit = CabSystems.Switch.VIGILANCE
 	for i in buttons.size():
@@ -162,7 +164,9 @@ func _draw() -> void:
 	draw_rect(strip, Style.PAPER)
 	var step := _systems.next_step()
 	var text := _systems.step_text(step)
-	if step < CabSystems.Step.DONE:
+	if _systems.turn != CabSystems.Turn.NONE:
+		text = "Changing ends %d of %d   %s" % [_systems.turn, CabSystems.Turn.HEADLIGHTS, _systems.turn_text()]
+	elif step < CabSystems.Step.DONE:
 		text = "Start-up %d of %d   %s" % [step + 1, CabSystems.Step.DONE, text]
 	Style.text(self, strip.grow_individual(-14, 0, -14, 0), text, 22, Style.INK, HORIZONTAL_ALIGNMENT_LEFT)
 

@@ -10,9 +10,11 @@ extends Node
 ## high tones, and a station hall adds reverb. Those effects are switched off when idle.
 ##
 ## Announcements: the first station when a trip starts, "next station" when the train has
-## left, "arriving at" when its front reaches the platform, and "doors closing".
+## left, "arriving at" when its front reaches the platform, and "doors closing". Where the
+## train turns back or goes to the depot, "this train ends here", and then silence until
+## the doors open for the next run. Stations are counted along the whole line, both ways.
 
-## Sent when an announcement starts: &"start", &"next", &"arrive" or &"doors", and the station.
+## Sent when an announcement starts: &"start", &"next", &"arrive", &"ends" or &"doors", and the station.
 signal announced(kind: StringName, station: int)
 
 enum Loop { MOTOR, INVERTER, ROLL, WIND, SQUEAL, RUB, AIRCON, CROWD, HALL, STREET, NATURE, RAIN_OPEN, RAIN_ROOF }
@@ -58,6 +60,7 @@ const ARRIVE_M := 124.0
 const START_WAIT := 1.2
 const DOORS_WAIT := 0.75
 const VOICE_GAP := 0.4
+const ENDS_WAIT := 1.5
 
 ## Street loudness by chainage: open land at Diabari, busiest at Mirpur 10.
 const STREET: Array[Vector2] = [Vector2(0, 0.28), Vector2(1400, 0.36), Vector2(2500, 0.75), Vector2(3640, 1.0), Vector2(4700, 0.9), Vector2(5300, 0.75)]
@@ -112,6 +115,11 @@ var _wet := 0.0
 
 var _said_next := -1
 var _said_arrive := -1
+var _north := false
+var _in_service := true  # with passengers, not on the points or in the depot
+var _new_run := false
+var _ends_here := false
+var _same_trip := false  # another TrainSim after set_leg is still the same train
 var _voice_left := 0.0
 var _voice_kind := &""
 var _queue_kind := &""
@@ -201,8 +209,9 @@ func setup(route: RouteData) -> void:
 	for i in 3:
 		_keep("city/thunder_%d" % i)
 	_keep("voice/doors_closing")
+	_keep("voice/ends_here")
 	for i in route.stations.size():
-		for kind in ["start", "next", "arrive"]:
+		for kind in ["start", "start_north", "next", "arrive"]:
 			var sound: String = "voice/%s_%d" % [kind, i]
 			if ResourceLoader.exists(DIR + sound + ".ogg"):
 				_keep(sound)
@@ -227,6 +236,7 @@ func _add_player(title: String, bus: StringName, sound: AudioStream = null) -> A
 func set_trip(hour: float, weather: int) -> void:
 	_hour = fposmod(hour, 24.0)
 	_weather = weather
+	_same_trip = false
 	_rain = 0.85 if weather == TripSetup.Weather.RAIN else 0.0
 	_traffic = _along(TRAFFIC, _hour) * (0.6 if weather == TripSetup.Weather.FOG else 1.0)
 	_crowd = _along(COMMUTERS, _hour)
@@ -254,6 +264,15 @@ func set_rain(level: float) -> void:
 func thunder(strength: float) -> void:
 	_own_thunder = false
 	_roll_thunder(strength)
+
+
+## Call when the train goes on to another leg, also with the doors open.
+func set_leg(map: LineMap, leg: int) -> void:
+	_north = map.is_northbound(leg)
+	_in_service = leg == LineMap.Leg.SOUTH or leg == LineMap.Leg.NORTH
+	_new_run = _in_service
+	_same_trip = true
+	_ends_here = leg in [LineMap.Leg.TAIL_SOUTH, LineMap.Leg.TAIL_NORTH, LineMap.Leg.DEPOT_IN]
 
 
 func set_horn(pressed: bool) -> void:
@@ -308,7 +327,10 @@ func update_from(sim: TrainSim, view: int, delta: float) -> void:
 	if not _running or _players.is_empty():
 		return
 	if sim != _sim:
-		_begin(sim)
+		if _sim == null or not _same_trip:
+			_begin(sim)
+		_sim = sim
+	_same_trip = false
 	if view != _view:
 		_view = view
 		_horn.on_db = HORN_DB[view]
@@ -334,7 +356,8 @@ func _begin(sim: TrainSim) -> void:
 	_view = -1
 	_said_next = sim.next_station
 	_said_arrive = -1
-	if not _menu and sim.doors == TrainSim.Doors.OPEN:
+	if not _menu and sim.doors == TrainSim.Doors.OPEN and _in_service:
+		_new_run = false
 		_ask(&"start", sim.next_station, START_WAIT)
 
 
@@ -525,7 +548,17 @@ func _start(player: AudioStreamPlayer, sound: StringName, gain: float) -> void:
 # --- Announcements ---
 
 func _announce(sim: TrainSim, delta: float) -> void:
-	if sim.doors == TrainSim.Doors.CLOSED and sim.speed > 0.0:
+	if not _in_service:
+		_said_next = sim.next_station
+		_said_arrive = sim.next_station
+		if _ends_here and sim.doors != TrainSim.Doors.CLOSED:
+			_ends_here = false
+			_ask(&"ends", sim.next_station, ENDS_WAIT)
+	elif _new_run and sim.doors != TrainSim.Doors.CLOSED:
+		_new_run = false
+		_said_next = sim.next_station
+		_ask(&"start", sim.next_station, START_WAIT)
+	elif sim.doors == TrainSim.Doors.CLOSED and sim.speed > 0.0:
 		if sim.next_station != _said_next and sim.speed > NEXT_SPEED:
 			_said_next = sim.next_station
 			_ask(&"next", sim.next_station, 0.0)
@@ -552,7 +585,11 @@ func _ask(kind: StringName, station: int, wait: float) -> void:
 func _speak() -> void:
 	var kind := _queue_kind
 	_queue_kind = &""
-	var sound := &"voice/doors_closing" if kind == &"doors" else StringName("voice/%s_%d" % [kind, _queue_station])
+	var sound := StringName("voice/%s_%d" % ["start_north" if kind == &"start" and _north else String(kind), _queue_station])
+	if kind == &"doors":
+		sound = &"voice/doors_closing"
+	elif kind == &"ends":
+		sound = &"voice/ends_here"
 	if not _sounds.has(sound):
 		return
 	_start(_voice, sound, db_to_linear(VOICE_DB[_view]))

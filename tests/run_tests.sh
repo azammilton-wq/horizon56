@@ -3,12 +3,12 @@
 #
 #   tests/run_tests.sh [name filter]
 #
-# TEST_TIMEOUT sets the limit for one test in seconds (default 180).
+# TEST_TIMEOUT sets the limit for one test in seconds (default 420: the loop tests drive for hours).
 set -uo pipefail
 
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 export GODOT="${GODOT:-godot}"
-export TEST_TIMEOUT="${TEST_TIMEOUT:-180}"
+export TEST_TIMEOUT="${TEST_TIMEOUT:-420}"
 FILTER="${1:-}"
 # Godot prints these and can still exit with code 0.
 export BAD='SCRIPT ERROR|Parse Error|Failed to load script|handle_crash|Program crashed|^FAIL'

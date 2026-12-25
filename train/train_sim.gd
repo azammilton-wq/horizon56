@@ -25,6 +25,7 @@ extends RefCounted
 ##   Stopped at or past the marker, go does nothing until the doors have been used.
 ## - Once the doors have closed, next_station moves on, the help aims at the
 ##   next station and go departs as normal.
+## - A red signal ahead stops the train in the same way, about 10 m before it.
 ##
 ## Realistic mode has no help at all. The notch lever drives the train.
 ##
@@ -44,6 +45,10 @@ signal station_missed(index: int)
 signal overspeed(active: bool)
 signal emergency(reason: String)
 signal trip_completed()
+## Realistic mode: the front went past authority_m. The emergency brake is on.
+signal passed_red()
+## Stopped at a mark that is no station: a turnback or the depot.
+signal mark_reached(index: int)
 
 const TICK := 1.0 / 120.0
 const MAX_DELTA := 0.25
@@ -63,6 +68,8 @@ const TOLERANCE_EASY := 2.0
 const TOLERANCE_REALISTIC := 0.5
 const MISS_DISTANCE := 10.0
 const END_GAP := 3.0
+## A stop at a turnback or depot mark counts from this far before it.
+const MARK_SHORT := 5.0
 const DOOR_TIME := 2.5
 const MIN_DWELL := 10.0
 
@@ -83,6 +90,10 @@ const HELP_OVERRUN := 1.4
 const CREEP_SPEED := 9.0 / 3.6
 const CREEP_FROM := 14.0
 const CREEP_BRAKE := 0.5
+## The help stops the train this far before a red signal, and does not creep up to it
+## from less than SIGNAL_NEAR further back.
+const SIGNAL_STOP := 10.0
+const SIGNAL_NEAR := 3.0
 const LIMIT_GAIN := 0.8
 const LIMIT_MARGIN := 0.1
 const LIMIT_BRAKE := 0.6
@@ -103,6 +114,10 @@ var doors: Doors = Doors.OPEN
 var door_fraction := 1.0
 var next_station := 0
 var trip_finished := false
+## False in the loop: opening the doors at the last station of the route does not end the
+## trip, and they can be closed again. Then main puts the train on the next leg with
+## change_route().
+var ends_trip := true
 ## Reason for the emergency brake now applied, empty when it is released.
 var emergency_reason := ""
 var overspeed_active := false
@@ -120,6 +135,12 @@ var harshest_brake := 0.0
 var mode: Mode
 ## Set by main from WeatherSystem.grip.
 var grip := 1.0
+## Chainage of the first red signal ahead, INF when there is none. Set by main from
+## Traffic.player_authority_m(). In easy mode the help stops the train before it, and go
+## works again as soon as it is green. In realistic mode passing it brings the emergency brake.
+var authority_m := INF
+## True while the easy mode help brakes or waits for that signal.
+var signal_help := false
 ## True while the wheels slip (under power) or slide (braking).
 var slipping := false
 ## Seconds the doors stay open at least. Longer in the rush hour.
@@ -135,6 +156,7 @@ var _lever := 0
 var _go := false
 var _brake := false
 var _help_rate := 0.0
+var _signal_rate := 0.0
 var _dwell := MIN_DWELL
 var _over_time := 0.0
 var _ending := false
@@ -147,6 +169,25 @@ func _init(route: RouteData, sim_mode: Mode) -> void:
 	mode = sim_mode
 	position_m = route.stations[0].stop_m
 	_read_limits()
+
+
+## Puts the standing train on another route, for example after changing ends. Doors, mode,
+## grip and the length of the stop stay as they are.
+func change_route(route: RouteData, at_m: float, next: int) -> void:
+	_route = route
+	_read_limits()
+	position_m = at_m
+	next_station = next
+	authority_m = INF
+	speed = 0.0
+	accel = 0.0
+	trip_finished = false
+	_ending = false
+	_ahead = 0.0
+	_effort = 0.0
+	_over_time = 0.0
+	_end_help()
+	_reset_comfort()
 
 
 # --- Input ---
@@ -204,8 +245,20 @@ func distance_to_stop() -> float:
 	return float(_route.stations[next_station].stop_m) - position_m
 
 
+## Some routes end at a turnback or in the depot. Such a stop has a mark but no platform:
+## the doors stay shut, and the train may stand anywhere from the mark on.
+func is_mark(index: int) -> bool:
+	return index >= 0 and index < _route.stations.size() \
+			and (_route.stations[index].has("turnback") or _route.stations[index].has("depot"))
+
+
+## Standing at the mark, so that the driver can change ends or switch the train off.
+func at_mark() -> bool:
+	return speed == 0.0 and doors == Doors.CLOSED and is_mark(next_station) and distance_to_stop() <= MARK_SHORT
+
+
 func can_open_doors() -> bool:
-	return doors == Doors.CLOSED and speed == 0.0 and not trip_finished \
+	return doors == Doors.CLOSED and not is_mark(next_station) and speed == 0.0 and not trip_finished \
 			and absf(distance_to_stop()) <= tolerance()
 
 
@@ -261,7 +314,11 @@ func _tick() -> void:
 	else:
 		target = notch / 4.0 * SERVICE_RATE
 
+	var before := position_m
 	_move(target, jerk)
+	if mode == Mode.REALISTIC and before <= authority_m and position_m > authority_m:
+		_apply_emergency("Red signal passed")
+		passed_red.emit()
 	_feel()
 	_check_overspeed()
 	_check_station()
@@ -337,7 +394,10 @@ func _stop() -> void:
 	_effort = 0.0
 	_end_help()
 	_feel()
-	if not _ending and absf(distance_to_stop()) <= tolerance():
+	if is_mark(next_station):
+		if distance_to_stop() <= MARK_SHORT:
+			mark_reached.emit(next_station)
+	elif not _ending and absf(distance_to_stop()) <= tolerance():
 		station_stopped.emit(next_station, -distance_to_stop())
 
 
@@ -350,8 +410,9 @@ func _resistance(v: float) -> float:
 func _easy_target() -> float:
 	var distance := distance_to_stop()
 	if speed == 0.0:
+		_signal_target(distance)
 		var at_marker := distance <= HELP_AT_MARKER and distance >= -TOLERANCE_EASY
-		if _brake or not _go or at_marker:
+		if _brake or not _go or at_marker or (distance <= HELP_AT_MARKER and is_mark(next_station)):
 			return 0.0
 
 	var target := 0.0
@@ -366,7 +427,30 @@ func _easy_target() -> float:
 	_update_help(distance)
 	if help_active:
 		target = minf(target, _help_target(distance))
-	return target
+	return minf(target, _signal_target(distance))
+
+
+## Braking for a red signal that comes before the next stop. INF when it asks for nothing.
+func _signal_target(distance: float) -> float:
+	var left := authority_m - SIGNAL_STOP - position_m
+	signal_help = false
+	if left > 1000.0 or distance < left + SIGNAL_NEAR:
+		_signal_rate = 0.0
+		return INF
+	if speed == 0.0:
+		_signal_rate = 0.0
+		signal_help = left < SIGNAL_NEAR
+		return 0.0 if signal_help else INF
+	if _signal_rate > 0.0 and _slowing(speed, 0.0, _signal_rate).x < 0.5 * left - 1.0:
+		_signal_rate = 0.0
+	if _signal_rate == 0.0:
+		var rate := (HELP_LATE if _go else HELP_GENTLE) * grip
+		if _predicted(0.0, rate) >= left:
+			_signal_rate = rate
+	if _signal_rate == 0.0:
+		return INF
+	signal_help = true
+	return _follow(0.0, _signal_rate, left)
 
 
 ## Effort that settles just under the limit and slows for lower limits ahead.
@@ -467,7 +551,7 @@ func _show_easy_notch(target: float) -> void:
 		notch = -clampi(ceili(-target / SERVICE_RATE * 4.0 - 0.01), 1, 4)
 	elif _brake:
 		notch = -4
-	elif _go and not help_active:
+	elif _go and not help_active and not signal_help:
 		notch = 4
 	else:
 		notch = 0
@@ -484,7 +568,7 @@ func _tick_doors() -> void:
 				_dwell = 0.0 if _reopen_pause < 0.0 else min_dwell - _reopen_pause
 				_reopen_pause = -1.0
 				_set_doors(Doors.OPEN)
-				if next_station == _route.stations.size() - 1:
+				if ends_trip and next_station == _route.stations.size() - 1:
 					_finish()
 		Doors.OPEN:
 			_dwell += TICK
@@ -492,7 +576,8 @@ func _tick_doors() -> void:
 			door_fraction = maxf(0.0, door_fraction - TICK / DOOR_TIME)
 			if door_fraction <= 1e-6:
 				door_fraction = 0.0
-				next_station += 1
+				if not is_mark(next_station):
+					next_station += 1
 				_reset_comfort()
 				_set_doors(Doors.CLOSED)
 
@@ -503,6 +588,12 @@ func _set_doors(state: Doors) -> void:
 
 
 func _check_station() -> void:
+	if is_mark(next_station):
+		# No harm in going past, but a buffer stop stands behind it.
+		var room := _route.total_length - END_GAP - position_m
+		if not _emergency and speed > 0.0 and speed * (speed + 1.0) >= 2.0 * SERVICE_RATE * maxf(room, 0.0):
+			_apply_emergency("End of the track")
+		return
 	if _ending:
 		if speed == 0.0 and not trip_finished:
 			_finish()

@@ -36,6 +36,14 @@ signal level_selected(index: int)
 signal best_moment_pressed()
 ## Opens and shuts the switch panel of a realistic trip.
 signal cab_pressed()
+## The driver goes to the cab at the other end.
+signal change_ends_pressed()
+## The train goes to the depot from this station instead of to the end of the line.
+signal depot_way_pressed()
+## After a lap: carry on, or take the train to the depot.
+signal lap_chosen(to_depot: bool)
+## Ends the shift on the loop, after a lap or from the pause form.
+signal shift_end_pressed()
 
 const Style := preload("res://ui/hud_style.gd")
 const HudButton := preload("res://ui/hud_button.gd")
@@ -49,7 +57,7 @@ const HudMessage := preload("res://ui/hud_message.gd")
 const HudCredits := preload("res://ui/hud_credits.gd")
 const HudScale := preload("res://ui/hud_scale.gd")
 
-enum Screen { START, DRIVING, PAUSED, FINISHED, GRAPHICS, CREDITS, SETTINGS, FREE, WEATHER, ENDED, CAREER, LEVEL, RESULT, DEPOT_START, FAILED }
+enum Screen { START, DRIVING, PAUSED, FINISHED, GRAPHICS, CREDITS, SETTINGS, FREE, WEATHER, ENDED, CAREER, LEVEL, RESULT, DEPOT_START, FAILED, LAP, SHIFT_END }
 
 const KMH := 3.6
 const MARGIN := 18.0
@@ -90,6 +98,22 @@ var best_moment_offered := false
 var panel_open := false: set = _set_panel_open
 ## The trip has a switch panel.
 var cab_offered := false: set = _set_cab_offered
+## The train stands at the turnback mark and the driver may walk to the other cab.
+var change_offered := false: set = _set_change_offered
+## The train stands where the way to the depot begins, and may take it.
+var depot_way_offered := false: set = _set_depot_way_offered
+## Set for a trip on the loop: the clock and the timetable of the shift go here.
+var on_loop := false
+## Where the train is on the whole line, in stations, for the legs that are not
+## the southbound line itself. NAN: worked out from the sim.
+var line_at := NAN
+var northbound := false
+## Printed in place of the next station: a turnback mark or the depot.
+var stop_label := ""
+var stop_text := ""
+## The doors stay shut here, whatever the sim allows.
+var doors_blocked := false
+var other_trains: PackedVector2Array = []
 
 var go_button: HudButton
 var brake_button: HudButton
@@ -137,6 +161,16 @@ var best_button: HudButton
 var depot_button: HudButton
 var platform_button: HudButton
 var cutscene_button: HudButton
+var traffic_button: HudButton
+var change_button: HudButton
+var depot_way_button: HudButton
+var way_buttons: Array[HudButton] = []
+var direction_buttons: Array[HudButton] = []
+var carry_on_button: HudButton
+var to_depot_button: HudButton
+var end_shift_button: HudButton
+var again_button: HudButton
+var lap_sheet_button: HudButton
 
 var _root: Control
 var _drive: Control
@@ -165,6 +199,9 @@ var _page := 0
 var _card_level := 0
 var _result := {}
 var _failed_text := ""
+## What the sheets of the loop print, and whether the train can go to the depot.
+var _lap := {}
+var _depot_open := false
 var _route: RouteData
 
 
@@ -256,6 +293,16 @@ func _build_controls() -> void:
 	cab_button.art_at = Vector2(0.5, 0.4)
 	cab_button.visible = false
 	cab_button.fired.connect(func() -> void: cab_pressed.emit())
+	change_button = _control("CHANGE ENDS", "")
+	change_button.look = HudButton.Look.SOLID
+	change_button.fire = HudButton.Fire.ON_RELEASE
+	change_button.visible = false
+	change_button.fired.connect(func() -> void: change_ends_pressed.emit())
+	depot_way_button = _control("To the depot", "")
+	depot_way_button.look = HudButton.Look.SOLID
+	depot_way_button.fire = HudButton.Fire.ON_RELEASE
+	depot_way_button.visible = false
+	depot_way_button.fired.connect(func() -> void: depot_way_pressed.emit())
 	pause_button = _control("Pause", "")
 	pause_button.look = HudButton.Look.MARK
 	pause_button.fire = HudButton.Fire.ON_RELEASE
@@ -273,7 +320,7 @@ func _build_sheet() -> void:
 	realistic_button = _row("Realistic", _choose.bind(TrainSim.Mode.REALISTIC))
 	start_button = _row("Start", _on_start, true)
 	free_button = _row("Free drive", func() -> void: _open(Screen.FREE))
-	free_button.note = "No score, no timetable"
+	free_button.note = "One way or the loop"
 	weather_button = _row("Weather", func() -> void: _open(Screen.WEATHER))
 	settings_button = _row("Settings", func() -> void: _open(Screen.SETTINGS))
 	graphics_button = _row("Graphics", func() -> void: _open(Screen.GRAPHICS))
@@ -292,6 +339,7 @@ func _build_sheet() -> void:
 	_build_settings()
 	_build_trip_forms()
 	_build_career()
+	_build_shift()
 	confirm_button = _row("Close the game", _on_confirm, true)
 	back_button = _row("Back", _on_back)
 	settings = GameSettings.new()
@@ -310,6 +358,11 @@ func _build_settings() -> void:
 		settings.cutscenes = not settings.cutscenes
 		settings = settings
 		settings_changed.emit())
+	traffic_button = _row("Other trains", func() -> void:
+		settings.traffic = not settings.traffic
+		settings = settings
+		settings_changed.emit())
+	traffic_button.note = "From the next trip on"
 	for i in GameSettings.BUSES.size():
 		var scale := _scale(["Train", "City", "Announcements", "Music"][i], VOLUME_STEPS)
 		scale.changed.connect(_on_volume.bind(i))
@@ -343,6 +396,14 @@ func _build_career() -> void:
 	platform_button.note = "Train ready at the platform"
 
 
+func _build_shift() -> void:
+	carry_on_button = _row("Carry on", func() -> void: _on_lap_choice(false), true)
+	to_depot_button = _row("One more lap, then the depot", func() -> void: _on_lap_choice(true))
+	end_shift_button = _row("End the shift", func() -> void: shift_end_pressed.emit())
+	again_button = _row("Drive again", _on_restart, true)
+	lap_sheet_button = _row("Stops of the last lap", func() -> void: _open(Screen.FINISHED))
+
+
 func _build_trip_forms() -> void:
 	station_scale = _scale("Start from", 1)
 	station_scale.is_line = true
@@ -362,6 +423,20 @@ func _build_trip_forms() -> void:
 		b.can_select = true
 		b.ruled_right = i < WEATHERS - 1
 		weather_buttons.append(b)
+	for i in 2:
+		var way := _row(["One way", "Loop"][i], func() -> void:
+			free_setup.loop = i == 1
+			_show_trip_form())
+		way.can_select = true
+		way.ruled_right = i == 0
+		way_buttons.append(way)
+		var direction := _row(["To Agargaon", "To Uttara North"][i], func() -> void:
+			free_setup.northbound = i == 1
+			_show_trip_form())
+		direction.can_select = true
+		direction.ruled_right = i == 0
+		direction.font_size = 27
+		direction_buttons.append(direction)
 	easy_box = _row("Easy", _on_free_mode.bind(TrainSim.Mode.EASY))
 	realistic_box = _row("Realistic", _on_free_mode.bind(TrainSim.Mode.REALISTIC))
 	easy_box.can_select = true
@@ -424,10 +499,12 @@ func update_from(sim: TrainSim, route: RouteData) -> void:
 	var to_stop := sim.distance_to_stop() if known else 0.0
 	_doors = sim.doors
 	var standing := sim.doors != TrainSim.Doors.CLOSED
-	_line.station_label = "At station" if standing else "Next station"
-	_line.station_text = str(route.stations[index]["name_en"]) if known else "End of line"
+	_line.station_label = "At station" if standing else stop_label if stop_label != "" else "Next station"
+	_line.station_text = stop_text if stop_text != "" else str(route.stations[index]["name_en"]) if known else "End of line"
 	_line.distance_text = format_distance(to_stop) if known and not standing else ""
-	_line.train_at = _place_on_line(sim.position_m, route)
+	_line.northbound = northbound
+	_line.train_at = place_on_line(sim.position_m, route) if is_nan(line_at) else line_at
+	_line.others = other_trains
 	_line.refresh()
 
 	# A little slack on the way out stops the ruler from flickering.
@@ -436,7 +513,7 @@ func update_from(sim: TrainSim, route: RouteData) -> void:
 	if _near_stop:
 		_ruler.distance = to_stop
 
-	doors_button.lamp_on = sim.can_open_doors()
+	doors_button.lamp_on = sim.can_open_doors() and not doors_blocked
 	close_button.lamp_on = sim.can_close_doors()
 	_desk.set_lamps([sim.doors == TrainSim.Doors.CLOSED, sim.help_active and sim.notch < 0, over, sim.notch <= -5])
 	# Only a change made by the train moves the lever. After an emergency stop
@@ -456,7 +533,6 @@ func show_route(route: RouteData) -> void:
 		station_scale.marks[_line.names.size()] = str(station["name_en"])
 		_line.names.append(str(station["name_en"]))
 	station_scale.last = route.stations.size() - 1
-	# Nothing to drive to from the end of the line.
 	station_scale.limit = route.stations.size() - 2
 	station_scale.queue_redraw()
 
@@ -466,8 +542,44 @@ func show_message(text: String, seconds: float = 2.5, stars: int = -1) -> void:
 	_message.present(text, seconds, stars)
 
 
+## What the driver has to do next. It stands on the message board whenever there
+## is no message, until it changes. Empty takes it away.
+func show_duty(text: String) -> void:
+	_message.duty = text
+
+
+## After a lap: `lap` as Shift keeps it, and `best` the best points before it or -1.
+func show_lap(lap: Dictionary, stops: Array, depot_open: bool, best := -1.0) -> void:
+	_lap = {"lap": lap, "best": best}
+	_lap_stops(stops)
+	to_depot_button.visible = depot_open
+	_depot_open = depot_open
+	_message.present("", 0.0)
+	_show(Screen.LAP)
+
+
+## The end of a shift. `note` says how it ended.
+func show_shift_end(laps: Array, open_lap: Dictionary, stops: Array, note: String, best := -1.0) -> void:
+	_lap = {"laps": laps, "open": open_lap, "note": note, "best": best}
+	_lap_stops(stops)
+	_message.present("", 0.0)
+	_show(Screen.SHIFT_END)
+
+
+func _lap_stops(stops: Array) -> void:
+	_sheet.stops = stops.duplicate(true)
+	_sheet.summary = {}
+	_sheet.mode_name = "Easy" if mode == TrainSim.Mode.EASY else "Realistic"
+
+
+func _on_lap_choice(to_depot: bool) -> void:
+	_show(Screen.DRIVING)
+	lap_chosen.emit(to_depot)
+
+
 func show_start() -> void:
 	trip_time = 0.0
+	show_duty("")
 	_message.present("", 0.0)
 	easy_button.note = _best_text(TrainSim.Mode.EASY)
 	realistic_button.note = _best_text(TrainSim.Mode.REALISTIC)
@@ -591,8 +703,8 @@ func _notification(what: int) -> void:
 
 func _show(new_screen: Screen) -> void:
 	# The trip sheet lies over the level result when it is opened from there.
-	var over_result: bool = new_screen == Screen.FINISHED and not _under.is_empty() and _under.back() == Screen.RESULT
-	if new_screen in [Screen.START, Screen.DRIVING, Screen.PAUSED, Screen.RESULT, Screen.FAILED, Screen.ENDED] \
+	var over_result: bool = new_screen == Screen.FINISHED and not _under.is_empty() and _under.back() in [Screen.RESULT, Screen.LAP, Screen.SHIFT_END]
+	if new_screen in [Screen.START, Screen.DRIVING, Screen.PAUSED, Screen.RESULT, Screen.FAILED, Screen.ENDED, Screen.LAP, Screen.SHIFT_END] \
 			or (new_screen == Screen.FINISHED and not over_result):
 		_under.clear()
 	if screen == Screen.SETTINGS and new_screen != Screen.SETTINGS:
@@ -622,12 +734,21 @@ func _refresh_screen() -> void:
 	restart_button.visible = screen in [Screen.PAUSED, Screen.ENDED, Screen.FAILED] or (screen == Screen.FINISHED and not sheet_only)
 	restart_button.look = HudButton.Look.ROW if screen == Screen.PAUSED else HudButton.Look.SOLID
 	restart_button.label = "Drive again" if screen == Screen.ENDED else "Start again"
-	menu_button.visible = menu_pressed.get_connections().size() > 0 and (restart_button.visible or screen == Screen.RESULT)
-	menu_button.label = "Start screen" if screen == Screen.ENDED else "End the drive" if free else "Start screen" if trip.level >= 0 else "Change mode"
+	menu_button.visible = menu_pressed.get_connections().size() > 0 and (restart_button.visible or screen in [Screen.RESULT, Screen.SHIFT_END]) \
+			and not (screen == Screen.PAUSED and on_loop and trip.level < 0)
+	menu_button.label = "Start screen" if screen in [Screen.ENDED, Screen.SHIFT_END] or on_loop else "End the drive" if free else "Start screen" if trip.level >= 0 else "Change mode"
 	graphics_button.visible = screen == Screen.SETTINGS
 	credits_button.visible = screen == Screen.SETTINGS
 	vibration_button.visible = screen == Screen.SETTINGS
 	cutscene_button.visible = screen == Screen.SETTINGS
+	traffic_button.visible = screen == Screen.SETTINGS
+	carry_on_button.visible = screen == Screen.LAP
+	to_depot_button.visible = screen == Screen.LAP and _depot_open
+	end_shift_button.visible = screen == Screen.LAP or (screen == Screen.PAUSED and on_loop and trip.level < 0)
+	again_button.visible = screen == Screen.SHIFT_END
+	lap_sheet_button.visible = screen in [Screen.LAP, Screen.SHIFT_END] and not _sheet.stops.is_empty()
+	for b in way_buttons + direction_buttons:
+		b.visible = screen == Screen.FREE
 	career_button.visible = start and career != null
 	page_button.visible = screen == Screen.CAREER
 	for i in card_buttons.size():
@@ -636,7 +757,7 @@ func _refresh_screen() -> void:
 	next_button.visible = screen == Screen.RESULT and _result.next >= 0
 	for b: HudButton in [retry_button, career_back_button, sheet_button]:
 		b.visible = screen == Screen.RESULT
-	best_button.visible = best_moment_offered and (screen == Screen.RESULT or (screen == Screen.FINISHED and not sheet_only))
+	best_button.visible = best_moment_offered and (screen in [Screen.RESULT, Screen.SHIFT_END] or (screen == Screen.FINISHED and not sheet_only))
 	depot_button.visible = screen == Screen.DEPOT_START
 	platform_button.visible = screen == Screen.DEPOT_START
 	for b in fps_buttons:
@@ -675,15 +796,20 @@ func _fill_card() -> void:
 				elif career.total_stars() < int(level.need):
 					b.note = "Closed. Needs %d stars" % level.need
 				else:
-					b.note = "Closed. Pass level %d" % i
+					b.note = "Closed. Pass level %d" % (Career.before(i) + 1)
+				if open and level.get("loop", false):
+					b.note = _loop_text(level)
 		Screen.LEVEL:
 			var level: Dictionary = Career.LEVELS[_card_level]
 			var setup := Career.setup_for(_card_level, depot_offered)
 			var goal: int = level.goal
 			var from := "Diabari depot, then %s" % _station(level.from) if setup.depot else _station(level.from)
 			var limits: Array = level.limits
+			var to := _station(level.to)
+			if setup.loop:
+				to = "%s, then back to %s" % [_station(_line.names.size() - 1), "Diabari depot" if setup.depot_end else to]
 			_sheet.card = {"title": "%d. %s" % [_card_level + 1, level.title], "lines": [
-				["From", from], ["To", _station(level.to)],
+				["From", from], ["To", to],
 				["Controls", "Easy" if level.mode == TrainSim.Mode.EASY else "Realistic"],
 				["Time", "%s, %s" % [setup.time_text(), setup.weather_text().to_lower()]],
 				["Goal", Career.goal_text(_card_level)],
@@ -702,6 +828,47 @@ func _fill_card() -> void:
 			_sheet.card = {"title": "Where do you start?", "note": "Realistic"}
 		Screen.FAILED:
 			_sheet.card = {"title": "Trip ended", "text": _failed_text}
+		Screen.LAP:
+			var lap: Dictionary = _lap.lap
+			var lines: Array = [["Points", "%d of 100, %s" % [roundi(lap.points), str(lap.verdict).to_lower()]], ["Time", _minutes(lap.seconds)]]
+			lines.append(["Best lap", _best_lap_text(lap)])
+			_sheet.card = {"title": "Lap %d done" % lap.number, "note": "Doors open at %s" % _line.station_text, "stars": lap.stars, "of": 5, "lines": lines}
+		Screen.SHIFT_END:
+			_sheet.card = {"title": "End of the shift", "note": _lap.note, "lines": _shift_lines()}
+
+
+func _loop_text(level: Dictionary) -> String:
+	if level.get("depot_end", false):
+		return "There and back, then to the depot"
+	return "%s, there and back" % _station(level.from)
+
+
+func _best_lap_text(lap: Dictionary) -> String:
+	if not lap.full:
+		return "Not a full lap, so it is not kept"
+	if lap.points > _lap.best:
+		return "This one is your best so far"
+	return "%d of 100" % roundi(_lap.best)
+
+
+static func _minutes(seconds: float) -> String:
+	return "%d min %02d s" % [floori(seconds / 60.0), int(seconds) % 60]
+
+
+## One line for each lap, the newest last, then the lap that was not finished.
+func _shift_lines() -> Array:
+	var lines: Array = []
+	var laps: Array = _lap.laps
+	for i in range(maxi(laps.size() - 4, 0), laps.size()):
+		var lap: Dictionary = laps[i]
+		lines.append(["Lap %d" % lap.number, "%d of 100, %d of 5 stars, %s" % [roundi(lap.points), lap.stars, _minutes(lap.seconds)]])
+	if not _lap.open.is_empty():
+		var stops: int = _lap.open.stops
+		lines.append(["Lap %d" % _lap.open.number, "Not finished. %d of 100 for %d %s" % [roundi(_lap.open.points), stops, "stop" if stops == 1 else "stops"]])
+	if lines.is_empty():
+		lines.append(["Laps", "No station reached"])
+	lines.append(["Best lap", "%d of 100" % roundi(_lap.best) if _lap.best >= 0.0 else "No full lap yet"])
+	return lines
 
 
 func _station(index: int) -> String:
@@ -722,6 +889,24 @@ func _set_cab_offered(on: bool) -> void:
 	if _root != null:
 		cab_button.visible = on
 		_layout()
+
+
+func _set_change_offered(on: bool) -> void:
+	if on == change_offered:
+		return
+	change_offered = on
+	if _root != null:
+		change_button.visible = on
+		change_button.let_go()
+
+
+func _set_depot_way_offered(on: bool) -> void:
+	if on == depot_way_offered:
+		return
+	depot_way_offered = on
+	if _root != null:
+		depot_way_button.visible = on
+		depot_way_button.let_go()
 
 
 func _set_career(new_career: Career) -> void:
@@ -776,6 +961,7 @@ func _set_settings(new_settings: GameSettings) -> void:
 		fps_buttons[i].selected = GameSettings.FPS_CHOICES[i] == settings.fps
 	vibration_button.value = "On" if settings.vibration else "Off"
 	cutscene_button.value = "On" if settings.cutscenes else "Off"
+	traffic_button.value = "On" if settings.traffic else "Off"
 	for i in volume_scales.size():
 		var volume := settings.volumes[GameSettings.BUSES[i]]
 		volume_scales[i].step = roundi(volume * VOLUME_STEPS)
@@ -809,6 +995,21 @@ func _form_setup() -> TripSetup:
 
 func _show_trip_form() -> void:
 	var setup := _form_setup()
+	if screen == Screen.FREE:
+		# Nothing to drive to from the end of the line.
+		station_scale.least = 1 if setup.northbound else 0
+		station_scale.limit = station_scale.last if setup.northbound else station_scale.last - 1
+		station_scale.backwards = setup.northbound
+		var at := clampi(setup.start_station, station_scale.least, station_scale.limit)
+		# From one end of the line to the other when the way is turned round.
+		if at != setup.start_station:
+			setup.start_station = at if setup.start_station != 0 and setup.start_station != station_scale.last else station_scale.last if setup.northbound else 0
+		for i in 2:
+			way_buttons[i].selected = setup.loop == (i == 1)
+			direction_buttons[i].selected = setup.northbound == (i == 1)
+		_sheet.form_note = "Turn back at each end. Every lap gets points" if setup.loop else "No score, no timetable"
+		_sheet.queue_redraw()
+		station_scale.queue_redraw()
 	station_scale.step = setup.start_station
 	station_scale.value_text = station_scale.marks.get(setup.start_station, "")
 	hour_scale.step = clampi(roundi(setup.hour / HOUR_STEP), 0, hour_scale.last)
@@ -890,7 +1091,7 @@ func _show_clock(index: int) -> void:
 	_desk.due_label = "Leave" if standing else "Due"
 	if score != null and index >= 0:
 		_desk.due_text = TripScore.clock(score.leave(index) if standing else score.due(index), from)
-	elif trip.free_drive:
+	elif trip.free_drive or on_loop:
 		_desk.due_label = "Weather"
 		_desk.due_text = trip.weather_text()
 	else:
@@ -903,7 +1104,7 @@ func _best_text(for_mode: int) -> String:
 	return controls if best < 0.0 else "%s. Best %d" % [controls, roundi(best)]
 
 
-func _place_on_line(m: float, route: RouteData) -> float:
+func place_on_line(m: float, route: RouteData) -> float:
 	var last := route.stations.size() - 1
 	for i in range(1, last + 1):
 		var to: float = route.stations[i]["stop_m"]
@@ -926,12 +1127,14 @@ func _lower_limit_ahead(sim: TrainSim, route: RouteData, limit: float) -> float:
 func _buttons() -> Array[HudButton]:
 	var out: Array[HudButton] = [go_button, brake_button, doors_button, close_button, horn_button, emergency_button,
 			camera_button, cab_button, pause_button, career_button, page_button, card_start_button, next_button, retry_button,
-			career_back_button, sheet_button, best_button, depot_button, platform_button, cutscene_button, easy_button, realistic_button, start_button, free_button, weather_button,
+			career_back_button, sheet_button, best_button, depot_button, platform_button, cutscene_button, traffic_button, change_button, depot_way_button, carry_on_button, to_depot_button, end_shift_button, again_button, lap_sheet_button, easy_button, realistic_button, start_button, free_button, weather_button,
 			settings_button, graphics_button, credits_button, vibration_button, easy_box, realistic_box, free_start_button, resume_button, restart_button, menu_button, confirm_button, back_button]
 	out.append_array(level_buttons)
 	out.append_array(fps_buttons)
 	out.append_array(weather_buttons)
 	out.append_array(card_buttons)
+	out.append_array(way_buttons)
+	out.append_array(direction_buttons)
 	return out
 
 
@@ -1043,6 +1246,10 @@ func _layout_desk(view: Vector2, s: Rect2) -> void:
 	var y := strip_y + HudLine.HEIGHT
 	_place(_ruler, Rect2((view.x - ruler_w) * 0.5, y, ruler_w, HudRuler.HEIGHT))
 	_place(_message, Rect2(s.position.x, y + HudRuler.HEIGHT + 12.0, s.size.x, HudMessage.HEIGHT))
+	# Right under the line that asks for it.
+	_place(change_button, Rect2(view.x * 0.5 - 190.0, y + HudRuler.HEIGHT + HudMessage.HEIGHT + 24.0, 380.0, Style.MIN_TOUCH))
+	# Beside the view ahead, because most laps go past it.
+	_place(depot_way_button, Rect2(s.position.x, y + HudRuler.HEIGHT + HudMessage.HEIGHT + 24.0, 300.0, Style.MIN_TOUCH))
 
 
 func _layout_forms(view: Vector2, s: Rect2) -> void:
@@ -1068,6 +1275,8 @@ func _layout_forms(view: Vector2, s: Rect2) -> void:
 			var rows: Array[HudButton] = [resume_button, restart_button]
 			if screen != Screen.PAUSED:
 				rows = [restart_button]
+			if end_shift_button.visible:
+				rows.append(end_shift_button)
 			if menu_button.visible:
 				rows.append(menu_button)
 			if screen == Screen.PAUSED:
@@ -1103,18 +1312,23 @@ func _layout_forms(view: Vector2, s: Rect2) -> void:
 			_place(graphics_button, Rect2(at, Vector2(half, row)))
 			_place_boxes(fps_buttons, Rect2(at.x, at.y + row, half, row))
 			_place(vibration_button, Rect2(at.x, at.y + row * 2.0, half, row))
-			_place(credits_button, Rect2(at.x, at.y + row * 3.0, half, row))
+			_place(traffic_button, Rect2(at.x, at.y + row * 3.0, half, row))
+			_place(credits_button, Rect2(at.x + half, at.y + row * 4.0, half * 0.5, row))
 			for i in volume_scales.size():
 				_place(volume_scales[i], Rect2(at.x + half, at.y + row * i, half, row))
 			_place(cutscene_button, Rect2(at.x, at.y + row * 4.0, half, row))
-			_place(back_button, Rect2(at.x + half, at.y + row * 4.0, half, row))
+			_place(back_button, Rect2(at.x + half * 1.5, at.y + row * 4.0, half * 0.5, row))
 		Screen.FREE:
 			var line_h := 136.0
-			_sheet.paper = _centred(s, minf(s.size.x, 1120.0), 84.0 + line_h + row * 3.0)
+			_sheet.paper = _centred(s, minf(s.size.x, 1120.0), 84.0 + line_h + row * 4.0)
 			var w := _sheet.paper.size.x
 			var at := _sheet.paper.position + Vector2(0, 84)
 			_place(station_scale, Rect2(at, Vector2(w, line_h)))
 			at.y += line_h
+			_place_boxes(way_buttons, Rect2(at.x, at.y, w * 0.42, row))
+			_place_boxes(direction_buttons, Rect2(at.x + w * 0.42, at.y, w * 0.58, row))
+			_sheet.split_top = Rect2(at.x + w * 0.42, at.y, 0, row)
+			at.y += row
 			_place(hour_scale, Rect2(at, Vector2(w, row)))
 			var split := w * 0.58
 			_place_boxes(weather_buttons, Rect2(at.x, at.y + row, split, row))
@@ -1164,6 +1378,24 @@ func _layout_forms(view: Vector2, s: Rect2) -> void:
 			var w := 700.0
 			_sheet.paper = _centred(s, w, 84.0 + row * 3.0)
 			_place_rows([depot_button, platform_button, back_button], _sheet.paper.position + Vector2(0, 84), w)
+		Screen.LAP:
+			var w := 820.0
+			var rows: Array[HudButton] = [carry_on_button]
+			if to_depot_button.visible:
+				rows.append(to_depot_button)
+			_sheet.paper = _centred(s, w, 84.0 + 96.0 + 44.0 * 3 + row * (rows.size() + 1))
+			var at := Vector2(_sheet.paper.position.x, _sheet.paper.end.y - row * (rows.size() + 1))
+			_place_rows(rows, at, w)
+			_place_boxes([end_shift_button, lap_sheet_button], Rect2(at.x, _sheet.paper.end.y - row, w, row))
+		Screen.SHIFT_END:
+			var w := 820.0
+			_sheet.paper = _centred(s, w, 84.0 + 44.0 * _shift_lines().size() + row * 2.0)
+			var boxes: Array[HudButton] = []
+			for b: HudButton in [lap_sheet_button, best_button, menu_button]:
+				if b.visible:
+					boxes.append(b)
+			_place_boxes(boxes, Rect2(_sheet.paper.position.x, _sheet.paper.end.y - row, w, row))
+			_place(again_button, Rect2(_sheet.paper.position.x, _sheet.paper.end.y - row * 2.0, w, row))
 		Screen.CREDITS:
 			var w := minf(s.size.x, 1100.0)
 			var paper := Rect2(s.get_center().x - w * 0.5, s.position.y, w, s.size.y)
@@ -1293,6 +1525,8 @@ func _key(event: InputEventKey) -> bool:
 			return _press_key(id, horn_button)
 		KEY_X:
 			return _press_key(id, emergency_button)
+		KEY_T:
+			return _press_key(id, change_button)
 		KEY_C:
 			return _press_key(id, camera_button)
 		KEY_1:
@@ -1310,6 +1544,8 @@ func _key(event: InputEventKey) -> bool:
 				Screen.FREE: return _press_key(id, free_start_button)
 				Screen.FINISHED, Screen.ENDED, Screen.FAILED: return _press_key(id, restart_button)
 				Screen.LEVEL: return _press_key(id, card_start_button)
+				Screen.LAP: return _press_key(id, carry_on_button)
+				Screen.SHIFT_END: return _press_key(id, again_button)
 				Screen.RESULT: return _press_key(id, next_button if next_button.visible else retry_button)
 	return false
 

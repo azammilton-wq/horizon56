@@ -25,12 +25,22 @@ const CAB_PANEL := "res://cab/cab_panel.gd"
 const EVENTS := "res://events/trip_events.gd"
 const DEPOT := "res://depot/depot.gd"
 const FILM := "res://cutscenes/cutscene_player.gd"
+const TRAFFIC := "res://traffic/traffic.gd"
+const Leg := LineMap.Leg
 ## The depot is put away when the train is this far down the line.
 const DEPOT_LEFT_M := 1200.0
 ## Seconds for the shed lamps to come up.
 const WAKE_TIME := 4.0
 ## CabSystems.Switch.HEADLIGHTS
 const CAB_HEADLIGHTS := 5
+## Seconds for the picture to go dark, for the walk, and to come back, when the
+## driver changes ends: easy, realistic.
+const WALK_FADE := 0.45
+const WALK_TIME: Array[float] = [0.35, 1.6]
+## A red signal is spoken of from this far away.
+const RED_SEEN_M := 450.0
+## Where the train stands on the line diagram at the mark of a turnback, in stations past the end.
+const TURNBACK_AT := 0.42
 
 var state: State = State.LOADING
 var mode: int = TrainSim.Mode.EASY
@@ -44,7 +54,12 @@ var career: Career
 var in_depot := false
 ## Cutscenes are not played where nothing is drawn, unless a test asks.
 var films_without_screen := false
-## Null in a free drive.
+## Every movement of the line as a route, and the one the train is on.
+var map: LineMap
+var leg: int = Leg.SOUTH
+## The laps of a trip on the loop, null for a single trip.
+var shift: Shift
+## Null in a free drive, and on the turnbacks of the loop.
 var score: TripScore
 ## The stops so far, from the timetable: see TripScore.rows.
 var stops: Array[Dictionary]:
@@ -81,14 +96,40 @@ var _depot: Node3D
 var _film: Node
 ## The route the sim drives: the lead track in the depot, else the line.
 var _driven: RouteData
-## In the depot, a stand-in on the line for everything that knows only the line.
-var _shadow: TrainSim
+## Away from the southbound track, a stand-in for everything that knows only that one.
+var _shadow: LineSim
+var _traffic: Node3D
+## The signals when there is no other train.
+var _solo: SoloSignals
+## Seconds since the driver began to walk to the other cab, -1 while in one.
+var _walk := -1.0
+var _walked := false
+var _dark: ColorRect
+## A run of the loop has come to its end and is closed after this frame's step.
+var _run_over := false
+## The sheet after a lap is open and waits for the player.
+var _choosing := false
+## The timetable of a run starts with the doors.
+var _run_waits := false
+## The platforms with open screen doors: x station, y 1 for northbound. To the share they are open.
+var _open_doors := {}
+var _board := -1
+var _board_wait := 0.0
 var _awake := 0.0
 var _cab_step := -1
 var _films: Array = []
 var _after_films := Callable()
 var _state_after_films: State = State.START
 var _trip_start_shown := false
+
+
+## The train on the southbound line: position beside it, and stations by their
+## number on the whole line, but the distance to the stop as the train has it.
+class LineSim extends TrainSim:
+	var left := INF
+
+	func distance_to_stop() -> float:
+		return left
 
 
 func _ready() -> void:
@@ -113,11 +154,14 @@ func _ready() -> void:
 
 	await loading.arrive("Track")
 	route = RouteData.load_default()
+	_driven = route
 	var with_city := ResourceLoader.exists(CITY)
 	_track = Track.new()
 	_track.name = "Track"
 	add_child(_track)
 	_track.build(route, not with_city)
+	map = _track.map
+	_solo = SoloSignals.new(map)
 
 	if with_city:
 		await loading.arrive("City")
@@ -170,7 +214,14 @@ func _ready() -> void:
 		_depot.build(route)
 		_depot.set_active(false)
 
+	if ResourceLoader.exists(TRAFFIC):
+		_traffic = load(TRAFFIC).new()
+		_traffic.name = "Traffic"
+		add_child(_traffic)
+		_traffic.set_active(false)
+
 	await loading.arrive("Driver")
+	_add_dark()
 	_hud = Hud.new()
 	_hud.name = "Hud"
 	add_child(_hud)
@@ -224,19 +275,32 @@ func _process(delta: float) -> void:
 	if state == State.LOADING:
 		return
 	if state == State.DRIVING:
-		if score != null:
-			score.update(sim, delta)
-		sim.grip = _grip()
-		sim.step(delta)
-		if _cab != null:
-			_cab.step(delta, sim)
-		if _events != null and state == State.DRIVING and not in_depot:
-			_events.step(delta, sim, _crowd)
-		if in_depot:
-			_check_depot_exit()
-		if _cab != null:
-			_show_startup()
+		_drive(delta)
 	_refresh(delta)
+
+
+func _drive(delta: float) -> void:
+	if shift != null:
+		shift.time += delta
+		_hud.trip_time = shift.time
+	if score != null and not _still_waiting():
+		score.update(sim, delta, _time_lost(delta))
+	sim.grip = _grip()
+	sim.step(delta)
+	_signals().step(delta, leg, sim)
+	sim.authority_m = _signals().player_authority_m()
+	if _cab != null:
+		_cab.step(delta, sim)
+	if _events != null and state == State.DRIVING and Shift.is_run_leg(leg):
+		_events.step(delta, sim, _crowd)
+	if state != State.DRIVING:
+		return
+	if in_depot:
+		_check_depot_exit()
+	elif shift != null:
+		_follow_loop(delta)
+	if _cab != null:
+		_show_startup()
 
 
 func _notification(what: int) -> void:
@@ -261,6 +325,7 @@ func show_start() -> void:
 	trip = _hud.scored_setup.copy()
 	trip.mode = TrainSim.Mode.EASY
 	trip.depot = false
+	trip.traffic = false
 	_new_sim()
 	_set_state(State.START)
 	_set_look()
@@ -291,6 +356,7 @@ func _start(setup: TripSetup) -> void:
 	_stop_films()
 	trip = setup
 	mode = setup.mode
+	trip.traffic = _traffic != null and (settings.traffic or (trip.level >= 0 and trip.loop))
 	_new_sim()
 	_hud.show_paused(false)
 	_hud.set_mode(mode)
@@ -300,12 +366,14 @@ func _start(setup: TripSetup) -> void:
 	_rig.current = CameraRig.View.CAB
 	if in_depot:
 		_cab_step = -1
+	elif shift != null:
+		_hud.show_message("%s to %s, then turn back" % [_driven.stations[sim.next_station].name_en, _driven.stations[-1].name_en], 4.0)
 	elif trip.level >= 0:
 		_hud.show_message("Drive to %s. Close the doors when the lamp lights" % route.stations[trip.last_station(route)].name_en, 6.0)
 	else:
 		_hud.show_message("Close the doors when the lamp lights, then " + ("hold GO" if mode == TrainSim.Mode.EASY
 				else "move the lever to power"), 6.0)
-	Diagnostics.note("%s started, mode %d, from %s at %s, %s" % ["free drive" if trip.free_drive else "trip", mode,
+	Diagnostics.note("%s started, mode %d, from %s at %s, %s" % ["loop" if trip.loop else "free drive" if trip.free_drive else "trip", mode,
 			route.stations[trip.start_station].name_en, trip.time_text(), trip.weather_text().to_lower()])
 	# A look not seen before is made ready first, then the film may start.
 	await _prepare_look()
@@ -320,7 +388,7 @@ func _open_trip_film() -> void:
 		_play_films([[Film.DEPOT, {}]], Callable())
 	elif not _trip_start_shown:
 		_trip_start_shown = true
-		_play_films([[Film.TRIP_START, {"station": trip.start_station}]], Callable())
+		_play_films([[Film.TRIP_START, {"station": sim.next_station, "route": _driven}]], Callable())
 
 
 func pause() -> void:
@@ -334,6 +402,9 @@ func pause() -> void:
 func resume() -> void:
 	if state != State.PAUSED:
 		return
+	if _choosing:
+		_on_lap_chosen(false)
+		return
 	_set_state(State.DRIVING)
 	_hud.show_paused(false)
 
@@ -343,16 +414,20 @@ func _refresh(delta: float) -> void:
 	_view.hud_desk = _hud.screen == Hud.Screen.DRIVING
 	var on_line := _on_line()
 	_view.update_from(sim)
-	if "held_signal_m" in _track:
-		_track.held_signal_m = _events.red_signal_m() if _events != null else -1.0
-	_track.update_from(on_line)
+	_update_track()
+	_update_boards(delta)
 	_rig.update_from(sim, _driven, delta)
 	if _depot != null:
 		if in_depot and _cab != null and _cab.state(0) > 0.0:
 			_awake = move_toward(_awake, 1.0, delta / WAKE_TIME)
+		if shift != null or leg == Leg.NORTH:
+			# The turnback at Uttara North looks out over the depot.
+			_awake = 1.0
+			if _depot.visible != (on_line.position_m <= DEPOT_LEFT_M):
+				_depot.set_active(not _depot.visible)
 		if _depot.visible:
 			_depot.update_from(sim, _awake)
-			if not in_depot and sim.position_m > DEPOT_LEFT_M:
+			if not in_depot and on_line.position_m > DEPOT_LEFT_M:
 				_depot.set_active(false)
 	_update_shader_globals(delta)
 	var camera := get_viewport().get_camera_3d()
@@ -377,55 +452,100 @@ func _refresh(delta: float) -> void:
 		if _crowd != null:
 			_sound.set_crowd(_crowd_level())
 		_sound.update_from(on_line, _rig.current, lived)
+	_tell_hud()
 	_hud.update_from(sim, _driven)
 	_diagnostics.position_m = on_line.position_m
 
 
 func _new_sim() -> void:
-	_leave_depot_route()
 	in_depot = trip.depot and _hud.depot_offered
+	shift = Shift.new(map, trip) if trip.loop else null
+	_walk = -1.0
+	_dark.visible = false
+	_run_over = false
+	_choosing = false
+	_run_waits = false
+	_shadow = LineSim.new(route, trip.mode)
 	if _depot != null:
 		_depot.set_active(in_depot)
 		_awake = 0.0
-	_driven = _depot.lead_route() if in_depot else route
+	_enter(Leg.DEPOT_OUT if in_depot else Leg.NORTH if trip.northbound else Leg.SOUTH)
 	sim = TrainSim.new(_driven, trip.mode)
+	var first := trip.first_stop(route)
 	if in_depot:
 		# Standing in the shed, doors shut, with the platform as the next stop.
-		sim.position_m = _driven.start_m
-		sim.doors = TrainSim.Doors.CLOSED
-		sim.door_fraction = 0.0
-		_shadow = TrainSim.new(route, trip.mode)
-		_shadow.doors = TrainSim.Doors.CLOSED
-		_shadow.door_fraction = 0.0
-		_view.setup(_driven)
-	elif trip.start_station > 0:
-		sim.next_station = trip.start_station
-		sim.position_m = route.stations[trip.start_station].stop_m
+		sim.position_m = map.start_m(leg)
+		_shut_doors()
+	elif first > 0:
+		sim.next_station = first
+		sim.position_m = _driven.stations[first].stop_m
 	score = null
-	if not trip.free_drive:
-		score = TripScore.new(route, trip.mode, trip.start_station, trip.last_station(route))
+	if shift != null:
+		score = shift.begin_run(trip.mode, first)
+	elif not trip.free_drive:
+		score = TripScore.new(map.route(Leg.SOUTH) if in_depot else _driven, trip.mode, first, trip.last_station(route))
 		score.start_clock = trip.start_clock()
+		score.is_single = not trip.northbound
+	if _traffic != null:
+		_traffic.set_active(trip.traffic)
+		if trip.traffic:
+			_traffic.setup(map, randi(), trip)
+	_solo = SoloSignals.new(map)
+	_signals().step(0.0, leg, sim)
+	sim.authority_m = _signals().player_authority_m()
 	_hud.trip = trip
 	_hud.score = score
+	_hud.on_loop = shift != null
+	_hud.show_duty("")
 	_hud.best_moment_offered = false
 	_new_cab()
+	_new_events()
+	_hud.cab_offered = _panel != null
+	_connect_sim()
+
+
+## The train is on another leg of the line from now on.
+func _enter(new_leg: int) -> void:
+	leg = new_leg
+	in_depot = leg == Leg.DEPOT_OUT
+	var way := map.route(leg)
+	if way != _driven:
+		_driven = way
+		_view.setup(way)
+	_view.show_destination(map.is_northbound(leg))
+	if _crowd != null:
+		_crowd.set_leg(map, leg)
+	if _sound != null:
+		_sound.set_leg(map, leg)
+
+
+func _shut_doors() -> void:
+	sim.doors = TrainSim.Doors.CLOSED
+	sim.door_fraction = 0.0
+
+
+## What happens on this trip, or on this run of the loop.
+func _new_events() -> void:
 	_events = null
-	if not trip.free_drive and ResourceLoader.exists(EVENTS):
-		_events = load(EVENTS).new(randi(), trip, route)
+	if (not trip.free_drive or trip.loop) and ResourceLoader.exists(EVENTS):
+		var here := trip.copy()
+		# The events count the stations along the way the train goes.
+		here.start_station = trip.first_stop(route) if score == null else score.first
+		_events = load(EVENTS).new(randi(), here, _driven if Shift.is_run_leg(leg) else route)
 		_events.started.connect(_on_event_started)
 		_events.penalty.connect(_on_penalty)
 		_events.ended.connect(_on_event_ended)
 		_events.trip_failed.connect(_fail_trip)
+		_events.set_traffic(trip.traffic)
 	if _view.has_method("set_cab"):
 		_view.set_cab(_cab, _events)
-	_hud.cab_offered = _panel != null
-	_connect_sim()
 
 
 func _connect_sim() -> void:
 	sim.doors_changed.connect(_on_doors_changed)
 	sim.station_stopped.connect(_on_station_stopped)
 	sim.station_missed.connect(_on_station_missed)
+	sim.passed_red.connect(_on_passed_red)
 	sim.overspeed.connect(_on_overspeed)
 	sim.emergency.connect(_on_emergency)
 	sim.trip_completed.connect(_on_trip_completed)
@@ -463,7 +583,7 @@ func _on_lightning(distance_m: float) -> void:
 ## How many people are heard, 0 to 1: those on the platform or those on board.
 func _crowd_level() -> float:
 	var near := clampf(1.5 - absf(sim.distance_to_stop()) / 100.0, 0.0, 1.0)
-	return clampf(maxf(near * _crowd.waiting_at(sim.next_station) / 60.0, _crowd.on_board / 200.0), 0.0, 1.0)
+	return clampf(maxf(near * _crowd.waiting_at(_platform_id()) / 60.0, _crowd.on_board / 200.0), 0.0, 1.0)
 
 
 # --- The cab, the depot and the events ---
@@ -496,7 +616,7 @@ func _new_cab() -> void:
 
 
 func _toggle_cab() -> void:
-	if _panel == null or state != State.DRIVING:
+	if _panel == null or state != State.DRIVING or _walk >= 0.0:
 		return
 	_poke()
 	if _panel.visible:
@@ -527,22 +647,79 @@ func _poke() -> void:
 		_cab.poke()
 
 
-## Where the train is on the line, also while it is still on the lead track.
+## Where the train is on the line, also while it is on another track.
 func _on_line() -> TrainSim:
-	if not in_depot:
+	if leg == Leg.SOUTH:
 		return sim
-	_shadow.position_m = _driven.main_chainage(sim.position_m)
+	_shadow.position_m = map.main_chainage(leg, sim.position_m)
 	_shadow.speed = sim.speed
 	_shadow.accel = sim.accel
 	_shadow.notch = sim.notch
+	_shadow.doors = sim.doors
+	_shadow.door_fraction = sim.door_fraction
+	_shadow.next_station = _platform_id()
+	_shadow.left = sim.distance_to_stop()
+	if Shift.is_tail(leg) or leg == Leg.DEPOT_IN:
+		# Nobody is told of the arrival at a turnback mark.
+		_shadow.left = 0.0 if sim.doors != TrainSim.Doors.CLOSED else INF
 	return _shadow
 
 
-func _leave_depot_route() -> void:
-	if in_depot:
-		_view.setup(route)
-	in_depot = false
-	_driven = route
+## The platform the train is at or goes to, by its number on the whole line. On
+## the way out of a platform to a mark it is the one the train leaves.
+func _platform_id() -> int:
+	match leg:
+		Leg.TAIL_SOUTH:
+			return route.stations.size() - 1
+		Leg.TAIL_NORTH:
+			return 0
+		Leg.DEPOT_IN:
+			return 1
+	return map.station_id(leg, clampi(sim.next_station, 0, _driven.stations.size() - 1))
+
+
+## Signals and screen doors of the whole line, both ways.
+func _update_track() -> void:
+	var aspects: Dictionary = _signals().aspects()
+	var held: float = _events.red_signal_m() if _events != null else -1.0
+	if held >= 0.0:
+		# The red signal of a trip without other trains, and the yellow one before it.
+		aspects = aspects.duplicate()
+		var before := -1
+		for item in map.signals(leg):
+			if absf(item.at_m - held) < 1.0:
+				aspects[item.id] = Track.Aspect.RED
+				if before >= 0 and aspects.get(before, Track.Aspect.GREEN) == Track.Aspect.GREEN:
+					aspects[before] = Track.Aspect.YELLOW
+			before = item.id
+	_track.set_aspects(aspects)
+	var open := {}
+	if trip.traffic:
+		for item: Dictionary in _traffic.open_platforms():
+			open[Vector2i(item.station, int(item.northbound))] = item.fraction
+	elif sim.door_fraction > 0.0:
+		open[Vector2i(_platform_id(), int(map.is_northbound(leg)))] = sim.door_fraction
+	for key: Vector2i in _open_doors:
+		if not open.has(key):
+			_track.set_platform_doors(key.x, key.y == 1, 0.0)
+	for key: Vector2i in open:
+		_track.set_platform_doors(key.x, key.y == 1, open[key])
+	_open_doors = open
+
+
+## The minutes to the next trains on the platform displays: one platform at a
+## time, all of them in about a second.
+func _update_boards(delta: float) -> void:
+	if not trip.traffic:
+		return
+	_board_wait -= delta
+	if _board_wait > 0.0:
+		return
+	_board_wait = 0.05
+	_board = (_board + 1) % (route.stations.size() * 2)
+	var station := _board / 2
+	var north := _board % 2 == 1
+	_track.set_next_trains(station, north, _traffic.next_trains(station, north))
 
 
 ## The lead track ends on the platform track, with the same ground under a
@@ -551,18 +728,280 @@ func _check_depot_exit() -> void:
 	var left := sim.distance_to_stop()
 	if sim.speed != 0.0 or left > TrainSim.TOLERANCE_REALISTIC or left < -TrainSim.MISS_DISTANCE:
 		return
-	var old := sim
-	var at: float = route.stations[0].stop_m - left
-	_leave_depot_route()
-	sim = TrainSim.new(route, trip.mode)
-	sim.position_m = at
-	sim.doors = TrainSim.Doors.CLOSED
-	sim.door_fraction = 0.0
-	sim.grip = old.grip
-	sim.set_notch(old.notch)
-	_connect_sim()
+	_change_leg(Leg.SOUTH)
 	_hud.show_message("Uttara North. Open the doors" if sim.can_open_doors() else "Past the marker. Drive on to the next station", 6.0)
 	Diagnostics.note("left the depot, %.2f m from the marker" % -left)
+
+
+# --- The loop ---
+
+## Puts the standing train on the next leg. Nothing moves: the routes lie on
+## each other here, or the front and the rear of the train change their names.
+func _change_leg(to: int) -> void:
+	var at := map.other_end(leg, to, sim.position_m)
+	_enter(to)
+	var next := 0
+	if sim.doors != TrainSim.Doors.CLOSED:
+		# Still at the platform it came to. The first stop of the leg is the one after it.
+		next = -1
+	elif Shift.is_run_leg(to) and at > float(_driven.stations[0].stop_m) + TrainSim.MISS_DISTANCE:
+		next = 1
+	sim.change_route(_driven, at, next)
+	_signals().step(0.0, leg, sim)
+	if shift != null:
+		shift.leg = leg
+		score = null
+		if shift.is_run():
+			score = shift.begin_run(trip.mode, 0)
+			_run_waits = true
+			_new_events()
+		_hud.score = score
+
+
+## True until the doors open for the first time on a new run. The timetable
+## starts then, however long the turnback took.
+func _still_waiting() -> bool:
+	if _run_waits and sim.doors == TrainSim.Doors.CLOSED and sim.speed == 0.0 and shift != null:
+		score.start_clock = shift.clock()
+		return true
+	_run_waits = false
+	return false
+
+
+func _follow_loop(delta: float) -> void:
+	if _run_over:
+		_run_over = false
+		_finish_run()
+		return
+	if _walk >= 0.0:
+		_go_on_walking(delta)
+		return
+	if Shift.is_tail(leg):
+		if sim.at_mark() and _cab != null and _cab.turn == CabSystems.Turn.NONE:
+			_release_controls()
+			_cab.begin_turn()
+			_panel.open()
+	elif leg == Leg.DEPOT_IN:
+		if sim.at_mark():
+			_end_shift("Train in Diabari depot")
+	elif leg == Leg.CROSS_SOUTH or leg == Leg.CROSS_NORTH:
+		var left := sim.distance_to_stop()
+		if sim.speed == 0.0 and left <= sim.tolerance() and left >= -TrainSim.MISS_DISTANCE:
+			_change_leg(shift.next())
+
+
+## The doors have opened at the end of a run, or the train ran past it.
+func _finish_run() -> void:
+	if not Shift.is_run_leg(leg):
+		if leg == Leg.CROSS_SOUTH or leg == Leg.CROSS_NORTH:
+			_change_leg(shift.next())
+		else:
+			_fail_trip("You ran past the end of the track.")
+		return
+	if not shift.ends_lap():
+		_change_leg(shift.next())
+		return
+	var lap := shift.close_lap()
+	var best := career.best_lap(mode)
+	if lap.full:
+		career.record_lap(mode, lap.points)
+	Diagnostics.note("lap %d: %.0f points in %.0f s, %d missed" % [lap.number, lap.points, lap.seconds, lap.missed])
+	if shift.goes_to_depot():
+		_hud.show_message("Lap done, %d of 100. This train goes to the depot" % roundi(lap.points), 6.0, lap.stars)
+		_change_leg(shift.next())
+		return
+	if trip.level >= 0:
+		_finish_trip(shift.last_lap)
+		return
+	_release_controls()
+	_choosing = true
+	_set_state(State.PAUSED)
+	_hud.show_lap(lap, shift.last_lap.rows, _depot != null, best)
+
+
+## The answer to the sheet after a lap.
+func _on_lap_chosen(to_depot: bool) -> void:
+	if not _choosing:
+		return
+	_choosing = false
+	shift.to_depot = to_depot
+	_set_state(State.DRIVING)
+	_hud.show_paused(false)
+	if to_depot:
+		_hud.show_message("One more lap. It ends at Uttara Center, then the depot", 6.0)
+	_change_leg(shift.next())
+
+
+## The end of a shift that was not a career level, with its laps on a sheet.
+func _end_shift(note := "") -> void:
+	if state == State.FINISHED or shift == null:
+		return
+	if trip.level >= 0:
+		_finish_trip(shift.last_lap)
+		return
+	_release_controls()
+	var arrived := _choosing
+	_choosing = false
+	_set_state(State.FINISHED)
+	var open := shift.open_lap()
+	var stops_shown: Array = shift.last_lap.rows if shift.last_lap != null else open.get("rows", [])
+	_hud.best_moment_offered = _film != null and _film.has_best_moment()
+	Diagnostics.note("shift ended after %d laps, %.0f s" % [shift.laps.size(), shift.time])
+	var films: Array = []
+	if arrived and _films_wanted():
+		films.append([Film.ARRIVAL, {"route": _driven}])
+	_play_films(films, _hud.show_shift_end.bind(shift.laps, open, stops_shown, note if note != "" else "Easy" if mode == TrainSim.Mode.EASY else "Realistic",
+			career.best_lap(mode)))
+
+
+## The player takes the train out of service at Uttara Center.
+func _on_to_depot() -> void:
+	if state == State.DRIVING and _hud.depot_way_offered:
+		shift.take_to_depot()
+		if sim.doors == TrainSim.Doors.OPEN:
+			_run_over = true
+		else:
+			_hud.show_message("This train goes to the depot after %s" % _driven.stations[sim.next_station].name_en, 5.0)
+
+
+func _on_change_ends() -> void:
+	if state != State.DRIVING or not _hud.change_offered:
+		return
+	_release_controls()
+	if _panel != null:
+		_panel.close()
+	_walk = 0.0
+	_walked = false
+
+
+## The picture goes dark, the driver walks, and the picture comes back in the
+## other cab. The train stands still, and a pause stops the walk too.
+func _go_on_walking(delta: float) -> void:
+	_walk += delta
+	var there := WALK_FADE + WALK_TIME[mode]
+	if _walk >= WALK_FADE and not _walked:
+		_walked = true
+		if _cab != null:
+			_cab.arrive_in_cab()
+		_change_leg(shift.next())
+		_rig.look_ahead()
+	_dark.visible = true
+	_dark.color.a = clampf(_walk / WALK_FADE, 0.0, 1.0) if _walk < there else 1.0 - clampf((_walk - there) / WALK_FADE, 0.0, 1.0)
+	if _walk >= there + WALK_FADE:
+		_walk = -1.0
+		_dark.visible = false
+		if _panel != null:
+			_panel.open()
+
+
+## Under the desk and over everything else.
+func _add_dark() -> void:
+	var over := CanvasLayer.new()
+	over.name = "Dark"
+	over.layer = 9
+	_dark = ColorRect.new()
+	_dark.color = Color(0, 0, 0, 0)
+	_dark.set_anchors_preset(Control.PRESET_FULL_RECT)
+	_dark.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_dark.visible = false
+	over.add_child(_dark)
+	add_child(over)
+
+
+# --- Red signals of real trains ---
+
+## Who works the signals: the other trains, or nobody but the player.
+func _signals() -> Variant:
+	return _traffic if trip.traffic else _solo
+
+
+## Why the signal ahead is red, once it is near enough to matter. Else empty.
+func _red_reason() -> String:
+	if sim.authority_m == INF or sim.authority_m - sim.position_m > RED_SEEN_M:
+		return ""
+	# A departure signal is spoken of when the train is about to leave.
+	if sim.authority_m > _driven.stations[clampi(sim.next_station, 0, _driven.stations.size() - 1)].stop_m and sim.speed > 0.0:
+		return ""
+	return _signals().reason_for_red()
+
+
+## Seconds of this frame that a red signal took from the player.
+func _time_lost(delta: float) -> float:
+	if _red_reason() == "":
+		return 0.0
+	if sim.doors != TrainSim.Doors.CLOSED:
+		return delta if sim.can_close_doors() else 0.0
+	return delta * clampf(1.0 - sim.speed / _driven.speed_limit_at(sim.position_m), 0.0, 1.0)
+
+
+# --- What the display says about the line ---
+
+func _tell_hud() -> void:
+	_hud.northbound = map.is_northbound(leg)
+	_hud.line_at = _line_place(leg, sim.position_m)
+	_hud.doors_blocked = Shift.is_tail(leg) or leg == Leg.DEPOT_IN
+	_hud.stop_label = ""
+	_hud.stop_text = ""
+	if _hud.doors_blocked:
+		if sim.doors != TrainSim.Doors.CLOSED:
+			_hud.stop_text = route.stations[_platform_id()].name_en
+		else:
+			_hud.stop_label = "Stop at"
+			_hud.stop_text = "Diabari Depot" if leg == Leg.DEPOT_IN else "Turnback mark"
+	_hud.change_offered = shift != null and state == State.DRIVING and Shift.is_tail(leg) and _walk < 0.0 and sim.at_mark() \
+			and (_cab == null or _cab.turn == CabSystems.Turn.WALK)
+	_hud.depot_way_offered = shift != null and state == State.DRIVING and _depot != null and shift.can_go_to_depot(sim)
+	if state != State.DRIVING:
+		return
+	var red := _red_reason()
+	var moving := ""
+	if red != "" and sim.speed > 0.0 and sim.doors == TrainSim.Doors.CLOSED:
+		moving = "Red signal ahead. %s. %s" % [red, "The train brakes by itself" if mode == TrainSim.Mode.EASY else "Stop before it"]
+	if moving != "":
+		_hud.show_duty(moving)
+	elif shift != null:
+		var step := ""
+		if _cab != null and _cab.turn != CabSystems.Turn.NONE:
+			step = _cab.turn_text()
+		elif _cab != null and not _cab.ready_to_drive():
+			step = _cab.step_text(_cab.next_step())
+		_hud.show_duty(shift.duty(sim, red, step, _walk >= 0.0))
+	elif red != "" and (sim.doors == TrainSim.Doors.CLOSED or sim.can_close_doors()):
+		_hud.show_duty("Red signal. %s. Wait for green" % red)
+	else:
+		_hud.show_duty("")
+	_hud.other_trains = _other_trains()
+
+
+## Places of the other trains for the line diagram: see HudLine.others.
+func _other_trains() -> PackedVector2Array:
+	var out := PackedVector2Array()
+	if trip.traffic:
+		for item: Dictionary in _traffic.marks():
+			out.append(Vector2(_line_place(item.leg, item.m), 1.0 if item.northbound else 0.0))
+	return out
+
+
+## Place on the line diagram in stations: past the ends on a turnback, and in
+## front of the first station in the depot.
+func _line_place(on: int, m: float) -> float:
+	var last := route.stations.size() - 1.0
+	var way := map.route(on)
+	var done := clampf(inverse_lerp(map.start_m(on), way.stations[-1].stop_m, m), 0.0, 1.0)
+	match on:
+		Leg.NORTH:
+			return last - _hud.place_on_line(m, way)
+		Leg.TAIL_SOUTH:
+			return last + TURNBACK_AT * done
+		Leg.CROSS_SOUTH:
+			return last + TURNBACK_AT * (1.0 - done)
+		Leg.TAIL_NORTH:
+			return -TURNBACK_AT * done
+		Leg.CROSS_NORTH, Leg.DEPOT_OUT:
+			return -TURNBACK_AT * (1.0 - done)
+		Leg.DEPOT_IN:
+			return lerpf(1.0, -TURNBACK_AT, done)
+	return _hud.place_on_line(m, way)
 
 
 func _grip() -> float:
@@ -582,8 +1021,11 @@ func _on_event_ended(kind: int) -> void:
 
 
 func _on_penalty(points: float, text: String) -> void:
-	if score != null:
-		score.penalise(points)
+	if score != null or shift != null:
+		if shift != null:
+			shift.penalise(points)
+		else:
+			score.penalise(points)
 		_hud.show_message("%s: %d points off" % [text, roundi(points)], 4.0)
 
 
@@ -760,7 +1202,7 @@ func _connect_hud() -> void:
 	_hud.go_changed.connect(func(pressed: bool) -> void:
 		_poke()
 		if state == State.DRIVING:
-			sim.set_go(pressed))
+			sim.set_go(pressed and _walk < 0.0))
 	_hud.brake_changed.connect(func(pressed: bool) -> void:
 		_poke()
 		if state == State.DRIVING:
@@ -768,10 +1210,10 @@ func _connect_hud() -> void:
 	_hud.notch_selected.connect(func(n: int) -> void:
 		_poke()
 		if state == State.DRIVING:
-			sim.set_notch(n))
+			sim.set_notch(n if _walk < 0.0 else mini(n, 0)))
 	_hud.doors_pressed.connect(func() -> void:
 		_poke()
-		if state == State.DRIVING:
+		if state == State.DRIVING and _walk < 0.0 and not (_hud.doors_blocked and sim.doors == TrainSim.Doors.CLOSED):
 			sim.press_doors())
 	_hud.emergency_pressed.connect(func() -> void:
 		if state == State.DRIVING:
@@ -794,6 +1236,10 @@ func _connect_hud() -> void:
 	_hud.level_selected.connect(start_level)
 	_hud.best_moment_pressed.connect(_on_best_moment)
 	_hud.cab_pressed.connect(_toggle_cab)
+	_hud.change_ends_pressed.connect(_on_change_ends)
+	_hud.depot_way_pressed.connect(_on_to_depot)
+	_hud.lap_chosen.connect(_on_lap_chosen)
+	_hud.shift_end_pressed.connect(_end_shift)
 
 
 func _use_settings() -> void:
@@ -832,21 +1278,32 @@ func _on_back() -> void:
 
 
 func _on_station_stopped(index: int, error_m: float) -> void:
-	if score != null and not in_depot:
+	if score != null and Shift.is_run_leg(leg):
 		_show_result(score.stopped(index, error_m))
-	elif not in_depot and index != trip.start_station:
-		_hud.show_message("%s: %s" % [route.stations[index].name_en, TripScore.error_text(error_m)], 4.0)
+	elif Shift.is_run_leg(leg) and index != trip.first_stop(route):
+		_hud.show_message("%s: %s" % [_driven.stations[index].name_en, TripScore.error_text(error_m)], 4.0)
+
+
+## On a run the events say so, and end the trip.
+func _on_passed_red() -> void:
+	if _events == null or not Shift.is_run_leg(leg):
+		_fail_trip.call_deferred("You passed a red signal.")
 
 
 func _on_station_missed(index: int) -> void:
-	if in_depot:
+	if not Shift.is_run_leg(leg):
 		return
 	if score != null:
 		_show_result(score.missed(index))
 	else:
-		_hud.show_message("%s missed" % route.stations[index].name_en, 4.0)
-	if index == trip.last_station(route) and index < route.stations.size() - 1:
+		_hud.show_message("%s missed" % _driven.stations[index].name_en, 4.0)
+	if index == _last_stop() and index < _driven.stations.size() - 1:
 		_on_trip_completed()
+
+
+## The stop where this run ends, counted along the way the train goes.
+func _last_stop() -> int:
+	return score.last if score != null else trip.last_station(route)
 
 
 func _show_result(row: Dictionary) -> void:
@@ -860,8 +1317,8 @@ func _on_doors_changed(doors: int) -> void:
 	if doors == TrainSim.Doors.CLOSED and score != null:
 		score.departed()
 	# A shorter trip ends as the doors open at its last station.
-	var last := trip.last_station(route)
-	if doors == TrainSim.Doors.OPEN and sim.next_station == last and last < route.stations.size() - 1:
+	var last := _last_stop()
+	if doors == TrainSim.Doors.OPEN and Shift.is_run_leg(leg) and sim.next_station == last and last < _driven.stations.size() - 1:
 		_on_trip_completed()
 
 
@@ -883,42 +1340,55 @@ func _on_trip_completed() -> void:
 	if in_depot:
 		_fail_trip("You ran past the Uttara North stop marker and off the end of the lead track.")
 		return
+	if shift != null:
+		_run_over = true
+		return
 	_release_controls()
-	_set_state(State.FINISHED)
 	if score == null:
-		var driven: float = sim.position_m - float(route.stations[trip.start_station].stop_m)
+		_set_state(State.FINISHED)
+		var driven: float = sim.position_m - float(_driven.stations[trip.first_stop(route)].stop_m)
 		_hud.show_ended(driven)
 		Diagnostics.note("free drive finished after %.0f m" % driven)
 		return
-	var new_best := score.save_best()
+	_finish_trip(score)
+
+
+## Marks a finished trip, or the lap of a career level, and shows its sheets.
+func _finish_trip(marked: TripScore) -> void:
+	if state == State.FINISHED:
+		return
+	_release_controls()
+	_set_state(State.FINISHED)
+	var new_best := marked.save_best()
+	var rows := marked.rows
 	var summary := {
-		"points": score.trip_points(),
-		"stars": score.trip_stars(),
-		"verdict": score.verdict(),
-		"best": TripScore.best(mode) if score.is_full() else -1.0,
+		"points": marked.trip_points(),
+		"stars": marked.trip_stars(),
+		"verdict": marked.verdict(),
+		"best": TripScore.best(mode) if marked.is_full() else -1.0,
 		"new_best": new_best,
 	}
 	var result := {}
 	if trip.level >= 0:
-		var won := Career.rate(trip.level, score)
-		var got := career.record(trip.level, won, score.trip_points())
-		result = {"level": trip.level, "stars": won, "reached": Career.reached_text(trip.level, score), "unlocked": got.unlocked}
-	Diagnostics.note("trip finished, %d stops, %.0f points" % [stops.size(), score.trip_points()])
+		var won := Career.rate(trip.level, marked)
+		var got := career.record(trip.level, won, marked.trip_points())
+		result = {"level": trip.level, "stars": won, "reached": Career.reached_text(trip.level, marked), "unlocked": got.unlocked}
+	Diagnostics.note("trip finished, %d stops, %.0f points" % [rows.size(), marked.trip_points()])
 	var films: Array = []
 	if _films_wanted():
-		var arrived: bool = not stops.is_empty() and not stops[-1].missed
-		if score.is_full() and arrived:
-			films.append([Film.ARRIVAL, {}])
+		var arrived: bool = not rows.is_empty() and not rows[-1].missed
+		if (marked.is_full() or marked.planned > 8) and arrived and Shift.is_run_leg(leg):
+			films.append([Film.ARRIVAL, {"route": _driven}])
 		if not result.get("unlocked", []).is_empty():
 			var opened: int = result.unlocked[0]
 			films.append([Film.UNLOCK, {"item": Career.item_of(opened), "title": Career.LEVELS[opened].title}])
 	_hud.best_moment_offered = _film != null and _film.has_best_moment()
-	_play_films(films, _show_sheets.bind(summary, result))
+	_play_films(films, _show_sheets.bind(rows, summary, result))
 
 
 ## The trip sheet, and over it the result of a career level.
-func _show_sheets(summary: Dictionary, result: Dictionary) -> void:
-	_hud.show_finished(stops, summary)
+func _show_sheets(rows: Array, summary: Dictionary, result: Dictionary) -> void:
+	_hud.show_finished(rows, summary)
 	if not result.is_empty():
 		_hud.show_result(result)
 
@@ -992,6 +1462,8 @@ func _apply_graphics() -> void:
 		_city.set_quality(_level)
 	if _crowd != null:
 		_crowd.set_quality(_level)
+	if _traffic != null:
+		_traffic.set_level(_level)
 	for node in get_tree().get_nodes_in_group("ultra_only"):
 		if node is Node3D:
 			node.visible = _level == GraphicsQuality.Level.ULTRA
@@ -1021,7 +1493,7 @@ func _light_headlights(on: bool) -> void:
 func _update_shader_globals(delta: float) -> void:
 	_wind = move_toward(_wind, clampf(sim.speed / 22.0, 0.0, 1.0), delta * 0.5)
 	RenderingServer.global_shader_parameter_set(&"train_wind", _wind)
-	RenderingServer.global_shader_parameter_set(&"train_position", route.transform_at(sim.position_m).origin)
+	RenderingServer.global_shader_parameter_set(&"train_position", _driven.transform_at(sim.position_m).origin)
 
 
 func _limit_resolution() -> void:

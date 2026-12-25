@@ -119,6 +119,11 @@ func lamp_material(lit: bool) -> Material:
 	return _materials.table["lamp_white" if lit else "lamp_dim"]
 
 
+## What the display over the front window says: Uttara North or Agargaon.
+func show_destination(northbound: bool) -> void:
+	(_materials.table["led"] as StandardMaterial3D).uv1_offset = Vector3(0.5625, 0.71875, 0.0) if northbound else Vector3.ZERO
+
+
 ## Global eye position of the driver, looking ahead and slightly down.
 func cab_transform() -> Transform3D:
 	return _bodies[0].global_transform * Transform3D(Basis(Vector3.RIGHT, CAB_PITCH), CAB_EYE)

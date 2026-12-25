@@ -31,6 +31,7 @@ func _run() -> void:
 	_buses()
 	await _menu()
 	await _easy_trip()
+	_loop()
 	await _pause()
 	_views()
 	_missed()
@@ -206,6 +207,57 @@ func _easy_trip() -> void:
 	_check(right, "each announcement comes at the right moment")
 	print("INFO loops at once: most %d, average %.1f; update %.0f us on average, worst %d us" % [most, sum / steps, float(used) / steps, worst_usec])
 	_check(most <= 12 and sum / steps < 9.5, "few loops play at once")
+
+
+## The end of the line, the turnback and the first stations northbound.
+func _loop() -> void:
+	var map := LineMap.new(RouteData.load_default())
+	var line := TrainSim.new(_route, TrainSim.Mode.EASY)  # the train as the main line sees it
+	_sim = line
+	_sound.set_leg(map, LineMap.Leg.SOUTH)
+	_sound.set_trip(8.0, TripSetup.Weather.CLEAR)
+	line.next_station = 8
+	line.position_m = _route.stations[8].stop_m - 200.0
+	line.doors = TrainSim.Doors.CLOSED
+	_said.clear()
+	var say := func(seconds: float) -> void:
+		for i in ceili(seconds / DT):
+			_sound.update_from(_sim, 0, DT)
+	line.speed = 8.0
+	say.call(0.1)
+	line.position_m += 100.0
+	say.call(6.0)
+	line.speed = 0.0
+	line.position_m = _route.stations[8].stop_m
+	line.doors = TrainSim.Doors.OPENING
+	say.call(0.1)
+	line = TrainSim.new(_route, TrainSim.Mode.EASY)
+	_sim = line
+	line.next_station = 8
+	line.position_m = _route.stations[8].stop_m
+	_sound.set_leg(map, LineMap.Leg.TAIL_SOUTH)
+	say.call(12.0)
+	line.doors = TrainSim.Doors.CLOSED
+	line.speed = 8.0
+	say.call(10.0)
+	_sound.set_leg(map, LineMap.Leg.CROSS_SOUTH)
+	say.call(10.0)
+	line.speed = 0.0
+	_sound.set_leg(map, LineMap.Leg.NORTH)
+	say.call(2.0)
+	line.doors = TrainSim.Doors.OPEN
+	say.call(8.0)
+	line.doors = TrainSim.Doors.CLOSED
+	line.next_station = 0
+	line.speed = 8.0
+	say.call(8.0)
+	var kinds := _said.map(func(item: Dictionary) -> String: return "%s %d" % [item.kind, item.station])
+	var whole := true
+	for sound: String in ["next_0", "arrive_0", "start_north_1", "start_north_8", "ends_here"]:
+		whole = whole and _sound._sounds.has(StringName("voice/" + sound)) and _sound._sounds[StringName("voice/" + sound)] != null
+	_check(whole and kinds == ["arrive 8", "ends 8", "start 8", "next 0"], "announcements at the turnback and northbound %s" % [kinds])
+	_sound.set_leg(map, LineMap.Leg.SOUTH)
+	_sound.set_trip(8.0, TripSetup.Weather.CLEAR)
 
 
 ## Waits for the sound thread, which starts and stops the players.

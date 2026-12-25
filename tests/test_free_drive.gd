@@ -47,6 +47,8 @@ func _load() -> void:
 		await process_frame
 	_main.set_process(false)
 	_hud = _main.get_node("Hud")
+	# The other trains have tests of their own.
+	_main.settings.traffic = false
 
 
 func _step(seconds: float) -> void:

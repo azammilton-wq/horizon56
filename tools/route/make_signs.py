@@ -134,10 +134,13 @@ def make_signs():
         items[key] = drawn(w, h, paint)
     items["line_map"] = line_map(stations)
     items["solid"] = Image.new("L", (32, 32), 255)
+    # Added later. They come last, so that everything before them keeps its place.
+    late = {"kmh25": words("25", 130), "min": words("min", 80), "due": words("Due", 80)}
+    late.update({"digit_%d" % i: words(str(i), 80) for i in range(10)})
 
     sheet = Image.new("L", (SIZE, SIZE), 0)
     cells, x, y, shelf = {}, GAP, GAP, 0
-    for key, im in sorted(items.items(), key=lambda kv: -kv[1].height):
+    for key, im in sorted(items.items(), key=lambda kv: -kv[1].height) + list(late.items()):
         if x + im.width + GAP > SIZE:
             x, y, shelf = GAP, y + shelf + GAP, 0
         assert y + im.height + GAP <= SIZE, "sign sheet is full"

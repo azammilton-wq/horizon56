@@ -18,6 +18,9 @@ extends RefCounted
 ##   90 points 5 stars, 75 4 stars, 60 3 stars, 40 2 stars, less 1 star.
 ##   A missed station gets 0 points and 0 stars.
 ##
+## Time lost to a red signal is not the driver's fault: it moves the rest of the
+## timetable back.
+##
 ## The trip gets the average of all its stops, with the same star limits. A trip
 ## with no stop made gets 0 stars. The best trip of each mode is saved.
 
@@ -74,6 +77,12 @@ var first := 0
 var last := 0
 ## Points taken off the trip for what went wrong on the way.
 var penalties := 0.0
+## Seconds lost to red signals so far.
+var held := 0.0
+## The stops of a full result. More than one run counts together in a lap.
+var planned := 0
+## False for a run that is part of a lap, whose best is kept in the career file.
+var is_single := true
 
 var _route: RouteData
 var _arrive: Array[float] = []
@@ -88,6 +97,7 @@ func _init(route: RouteData, trip_mode: int, from := 0, to := -1) -> void:
 	var end := route.stations.size() - 1
 	first = clampi(from, 0, end - 1)
 	last = end if to < 0 else clampi(to, first + 1, end)
+	planned = last - first
 	# The timetable begins at the first station of the trip.
 	_arrive.resize(end + 1)
 	_arrive.fill(0.0)
@@ -98,7 +108,7 @@ func _init(route: RouteData, trip_mode: int, from := 0, to := -1) -> void:
 
 ## True for a trip over the whole line, the only kind whose best is kept.
 func is_full() -> bool:
-	return first == 0 and last == _route.stations.size() - 1
+	return is_single and first == 0 and last == _route.stations.size() - 1
 
 
 func penalise(points: float) -> void:
@@ -109,7 +119,7 @@ func penalise(points: float) -> void:
 
 ## Seconds after the start at which the train should stand at a station.
 func due(index: int) -> float:
-	return _arrive[clampi(index, 0, _arrive.size() - 1)]
+	return _arrive[clampi(index, 0, _arrive.size() - 1)] + held
 
 
 ## Planned time for the doors to be shut and the train to move off.
@@ -144,8 +154,10 @@ func _run_time(from_m: float, to_m: float) -> float:
 # --- What happens on the trip ---
 
 ## Call once per frame while driving, after the train has moved.
-func update(sim: TrainSim, delta: float) -> void:
+## `lost` is the part of it that a red signal took.
+func update(sim: TrainSim, delta: float, lost := 0.0) -> void:
 	time += delta
+	held += lost
 	if sim.doors == TrainSim.Doors.CLOSED and sim.speed > 0.0:
 		_harshest = maxf(_harshest, sim.harshest_brake)
 		_jerk = maxf(_jerk, sim.peak_jerk_since_departure)
@@ -235,7 +247,7 @@ func trip_points() -> float:
 	var total := 0.0
 	for row in rows:
 		total += row.points
-	return maxf(total / maxf(last - first, 1.0) - penalties, 0.0)
+	return maxf(total / maxf(planned, 1.0) - penalties, 0.0)
 
 
 func trip_stars() -> int:
@@ -273,6 +285,18 @@ static func result_line(row: Dictionary) -> String:
 	if row.missed:
 		return "%s missed" % row.name
 	return "%s: %s, %s" % [row.name, error_text(row.error_m), late_text(row.late_s)]
+
+
+## Several runs as one result, with the timetable of each run on its own rows.
+static func joined(runs: Array[TripScore]) -> TripScore:
+	var out := TripScore.new(runs[0]._route, runs[0].mode)
+	out.is_single = false
+	out.planned = 0
+	for run in runs:
+		out.rows.append_array(run.rows)
+		out.planned += run.planned
+		out.penalties += run.penalties
+	return out
 
 
 # --- Best result ---

@@ -14,6 +14,15 @@ var start_station := 0
 var end_station := -1
 ## A realistic trip that starts in Diabari depot with the train dark.
 var depot := false
+## The first run goes from Agargaon to Uttara North. The stations above and below
+## keep their numbers on the whole line, 0 for Uttara North.
+var northbound := false
+## Round and round: turn back at each end and carry on.
+var loop := false
+## The last lap ends in Diabari depot.
+var depot_end := false
+## Other trains run on the line.
+var traffic := false
 ## The career level, -1 outside the career.
 var level := -1
 var weather: int = Weather.CLEAR
@@ -41,12 +50,24 @@ func copy() -> TripSetup:
 	out.start_station = start_station
 	out.end_station = end_station
 	out.depot = depot
+	out.northbound = northbound
+	out.loop = loop
+	out.depot_end = depot_end
+	out.traffic = traffic
 	out.level = level
 	out.weather = weather
 	out.hour = hour
 	return out
 
 
+## Where the first run starts, counted along the way it goes.
+func first_stop(route: RouteData) -> int:
+	return route.stations.size() - 1 - start_station if northbound else start_station
+
+
+## Where a single trip ends, counted along the way it goes.
 func last_station(route: RouteData) -> int:
 	var last := route.stations.size() - 1
-	return last if end_station < 0 else clampi(end_station, 1, last)
+	if end_station < 0:
+		return last
+	return clampi(last - end_station if northbound else end_station, 1, last)

@@ -37,6 +37,8 @@ const SIGN_GREEN := Color(0.0, 0.40, 0.28)
 const LIT_PAPER := Color(0.96, 0.96, 0.95, 0.84)
 const LIT_GREEN := Color(0.0, 0.40, 0.28, 0.88)
 const LED := Color(1.0, 0.42, 0.06)
+const DISPLAY_AT := Vector3(3.75, 4.15, 0.0)
+const DISPLAY_Z: Array[float] = [-36.0, -9.0, 19.0, 55.0]
 const LED_BACK := Color(0.02, 0.02, 0.022)
 const RED := Color(0.80, 0.11, 0.12)
 
@@ -49,10 +51,9 @@ var _far: ArrayMesh
 var _screen: ArrayMesh
 var _leaf_front: ArrayMesh
 var _leaf_back: ArrayMesh
-var _fences: Array[ArrayMesh] = []
-var _entrance: ArrayMesh
-var _bridge: ArrayMesh
-var _long_bridge: ArrayMesh
+var _leaves: ArrayMesh
+var _fences: ArrayMesh
+var _streets := {}
 var _dust: Material
 
 
@@ -67,9 +68,9 @@ func _init(route: RouteData) -> void:
 	_screen = StationParts.screen(CAR_M, DOOR_Z, 0).mesh()
 	_leaf_front = StationParts.leaves(DOOR_Z, -1.0).mesh()
 	_leaf_back = StationParts.leaves(DOOR_Z, 1.0).mesh()
-	_entrance = StationParts.entrance(StationParts.HALL_FLOOR - _ground).mesh()
-	_bridge = StationParts.bridge(ENTRY_X - StationParts.ENTRY_HALF - 6.6)
-	_long_bridge = StationParts.bridge(ENTRY_X_DEPOT - StationParts.ENTRY_HALF - 6.6)
+	var both := StationParts.leaves(DOOR_Z, -1.0)
+	StationParts.leaves(DOOR_Z, 1.0, both)
+	_leaves = both.mesh()
 
 
 ## Distance from the front of a stopped train back to the middle of a screen door.
@@ -113,12 +114,19 @@ func build(index: int) -> Node3D:
 	return node
 
 
-## Moves the leaves on the player's side. 0 closed, 1 open.
-static func set_doors(station: Node3D, fraction: float) -> void:
+## Moves the leaves of one platform. 0 closed, 1 open.
+static func set_doors(station: Node3D, fraction: float, northbound := false) -> void:
 	var travel := smoothstep(0.0, 1.0, fraction) * LEAF_TRAVEL
+	var name := "OtherDoors" if northbound else "Doors"
 	# The player's side is turned round, so the leaf towards local -Z moves to +Z here.
-	station.get_node("DoorsFront").position.z = travel
-	station.get_node("DoorsBack").position.z = -travel
+	if northbound:
+		travel = -travel
+	station.get_node(name + "Front").position.z = travel
+	station.get_node(name + "Back").position.z = -travel
+	# A platform with shut doors draws all its leaves as one mesh.
+	station.get_node(name + "Front").visible = travel != 0.0
+	station.get_node(name + "Back").visible = travel != 0.0
+	station.get_node(name + "Shut").visible = travel == 0.0
 
 
 ## `front` is the train front in station coordinates.
@@ -134,39 +142,49 @@ func _add_screens(node: Node3D, front: float) -> void:
 		player.append(left)
 		other.append(right)
 	_many(node, "Screens", _screen, player + other, 0.0, SCREEN_RANGE)
-	_many(node, "OtherDoorsFront", _leaf_front, other, 0.0, SCREEN_RANGE)
-	_many(node, "OtherDoorsBack", _leaf_back, other, 0.0, SCREEN_RANGE)
-	for title: String in ["DoorsFront", "DoorsBack"]:
-		var leaves := _many(node, title, _leaf_front if title == "DoorsFront" else _leaf_back, player, 0.0, SCREEN_RANGE)
+	for title: String in ["DoorsFront", "DoorsBack", "DoorsShut", "OtherDoorsFront", "OtherDoorsBack", "OtherDoorsShut"]:
+		var leaf := _leaf_front if title.ends_with("Front") else _leaf_back if title.ends_with("Back") else _leaves
+		var leaves := _many(node, title, leaf, other if title.begins_with("Other") else player, 0.0, SCREEN_RANGE)
 		leaves.gi_mode = GeometryInstance3D.GI_MODE_DYNAMIC
+		leaves.visible = title.ends_with("Shut")
 	# Railings close the rest of the edge at both ends.
 	var half := StationParts.HALF
 	var ahead := front + half
 	var behind := half - front - CARS * CAR_M
-	if _fences.is_empty():
-		_fences = [StationParts.fence(ahead), StationParts.fence(behind)]
-	for right: bool in [false, true]:
-		var s := side(right)
-		var turn := 1.0 if right else -1.0
-		# In side space the train front is at -front * turn.
-		var low: float = -half if turn > 0.0 else -half
-		var lead := ahead if not right else behind
-		_single(node, "Fence", _fences[0] if not right else _fences[1], s * Transform3D(Basis.IDENTITY, Vector3(0, 0, half - lead)), SCREEN_RANGE)
-		_single(node, "Fence", _fences[1] if not right else _fences[0], s * Transform3D(Basis.IDENTITY, Vector3(0, 0, low)), SCREEN_RANGE)
+	if _fences == null:
+		var kit := MeshKit.new()
+		for right: bool in [false, true]:
+			var lead := behind if right else ahead
+			kit.at(side(right) * Transform3D(Basis.IDENTITY, Vector3(0, 0, half - lead)))
+			StationParts.fence(lead, kit)
+			kit.at(side(right) * Transform3D(Basis.IDENTITY, Vector3(0, 0, -half)))
+			StationParts.fence(ahead if right else behind, kit)
+		_fences = kit.mesh()
+	_single(node, "Fence", _fences, Transform3D.IDENTITY, SCREEN_RANGE)
 
 
+## Stairs and bridges to the street, as one mesh for a whole side of the station.
 func _add_streets(node: Node3D, info: Dictionary) -> void:
-	var at: Array[Transform3D] = []
-	var links: Array[Transform3D] = []
-	var long_links: Array[Transform3D] = []
+	var places := {}
 	for entry in entrances(info.id):
-		at.append(entry.frame)
-		(long_links if entry.long else links).append(entry.link)
-	_many(node, "Entrances", _entrance, at, 0.0, STREET_RANGE)
-	if not links.is_empty():
-		_many(node, "Bridges", _bridge, links, 0.0, STREET_RANGE)
-	if not long_links.is_empty():
-		_many(node, "LongBridges", _long_bridge, long_links, 0.0, STREET_RANGE)
+		var key := "%s%s" % [entry.long, info.id == 6]
+		if not places.has(key):
+			places[key] = [] as Array[Transform3D]
+		var s := side(entry.right)
+		if not places[key].has(s):
+			places[key].append(s)
+		if _streets.has(key):
+			continue
+		var kit := MeshKit.new()
+		for other in entrances(info.id):
+			if other.right == entry.right:
+				kit.at(s.affine_inverse() * (other.frame as Transform3D))
+				StationParts.entrance(StationParts.HALL_FLOOR - _ground, kit)
+				kit.at(s.affine_inverse() * (other.link as Transform3D))
+				StationParts.bridge((ENTRY_X_DEPOT if other.long else ENTRY_X) - StationParts.ENTRY_HALF - 6.6, kit)
+		_streets[key] = kit.mesh()
+	for key: String in places:
+		_many(node, "Street" + key, _streets[key], places[key], 0.0, STREET_RANGE)
 
 
 ## The street entrances of a station, in station space: `frame` has the opening at its
@@ -190,6 +208,7 @@ func entrances(id: int) -> Array[Dictionary]:
 				"frame": s * Transform3D(turn, Vector3(x, _ground, foot)),
 				"link": s * Transform3D(Basis.IDENTITY, Vector3(6.6, StationParts.HALL_FLOOR, link_z)),
 				"long": long,
+				"right": right,
 			})
 	return list
 
@@ -205,8 +224,8 @@ func _add_signs(node: Node3D, info: Dictionary) -> void:
 			_name_board(kit, s, Vector3(4.15, 4.25, z), info.id)
 		for z: float in [-45.0, -30.0, -8.0, 8.0, 30.0, 45.0]:
 			_roundel(kit, s, Vector3(5.72, 2.95, z + (5.0 if absf(z) != 8.0 else 0.0)), info.id)
-		for z: float in [-36.0, 0.0 - 9.0, 19.0, 55.0]:
-			_departures(kit, s, Vector3(3.75, 4.15, z), to_id)
+		for z in DISPLAY_Z:
+			_departures(kit, s, DISPLAY_AT + Vector3(0, 0, z), to_id)
 		for z: float in [-26.0, 40.0]:
 			_clock(kit, s, Vector3(3.75, 4.25, z))
 		for z: float in [-52.5, 15.5 - 18.0 - 3.5, 52.5]:
@@ -231,6 +250,10 @@ func _add_signs(node: Node3D, info: Dictionary) -> void:
 			_agargaon(kit)
 	kit.at(Transform3D.IDENTITY)
 	_single(node, "Signs", kit.mesh(), Transform3D.IDENTITY, SIGN_RANGE)
+	var times := _single(node, "Times", null, Transform3D.IDENTITY, SIGN_RANGE)
+	times.set_meta("minutes", [PackedInt32Array(), PackedInt32Array()])
+	for right: bool in [false, true]:
+		set_times(node, right, PackedInt32Array([4, 7]))
 
 
 static func _cell(key: String) -> Rect2:
@@ -324,8 +347,55 @@ func _departures(kit: MeshKit, s: Transform3D, at: Vector3, to_id: int) -> void:
 		words(b, on, "time", Vector2(0.72, 0.195), 0.085, LED_BACK, Color(0.75, 0.75, 0.75))
 		words(b, on, "bn%d" % to_id, Vector2(-0.42, 0.06), 0.20, LED_BACK, LED, 0.9, 0.9)
 		words(b, on, "en%d" % to_id, Vector2(-0.42, -0.14), 0.18, LED_BACK, LED, 0.9, 0.9)
-		words(b, on, "min_4", Vector2(0.68, 0.06), 0.18, LED_BACK, LED, 0.4, 0.9)
-		words(b, on, "min_7", Vector2(0.68, -0.14), 0.18, LED_BACK, LED, 0.4, 0.9)
+
+
+## The minutes on the displays of one platform. They change, so they are a mesh of their own.
+static func _times(kit: MeshKit, s: Transform3D, minutes: PackedInt32Array) -> void:
+	kit.at(s)
+	for z in DISPLAY_Z:
+		for face in _two_faces(DISPLAY_AT + Vector3(0, 0, z), 0.093):
+			var on := face.translated_local(Vector3(0, 0, 0.004))
+			for line in mini(minutes.size(), 2):
+				_minutes(kit.of("sign"), on, minutes[line], Vector2(0.68, 0.06 - line * 0.20))
+
+
+static func _minutes(b: MeshBatch, face: Transform3D, n: int, at: Vector2) -> void:
+	const HIGH := 0.18
+	if n <= 0 or SignCells.CELLS.has("min_%d" % n):
+		words(b, face, "due" if n <= 0 else "min_%d" % n, at, HIGH, LED_BACK, LED, 0.4, 0.9)
+		return
+	# Digits and "min" side by side. Every cell has 2 pixels of air on both sides.
+	var keys: Array[String] = []
+	for digit in str(mini(n, 99)):
+		keys.append("digit_" + digit)
+	keys.append("min")
+	var scale: float = HIGH / _cell("min").size.y
+	var widths: Array[float] = []
+	var total := 20.0  # the space before "min"
+	for key in keys:
+		widths.append(_cell(key).size.x - 4.0)
+		total += widths[-1]
+	scale = minf(scale, 0.4 / total)
+	var x := at.x - total * scale / 2.0
+	for i in keys.size():
+		if i == keys.size() - 1:
+			x += 20.0 * scale
+		words(b, face, keys[i], Vector2(x + widths[i] * scale / 2.0, at.y), _cell("min").size.y * scale, LED_BACK, LED, 0.0, 0.9)
+		x += widths[i] * scale
+
+
+## New minutes on one platform. Nothing happens when they are the ones already shown.
+static func set_times(station: Node3D, northbound: bool, minutes: PackedInt32Array) -> void:
+	var node: MeshInstance3D = station.get_node("Times")
+	var shown: Array = node.get_meta("minutes")
+	var side_now := int(northbound)
+	if shown[side_now] == minutes:
+		return
+	shown[side_now] = minutes.duplicate()
+	var kit := MeshKit.new()
+	for i in 2:
+		_times(kit, side(i == 1), shown[i])
+	node.mesh = kit.mesh()
 
 
 func _clock(kit: MeshKit, s: Transform3D, at: Vector3) -> void:

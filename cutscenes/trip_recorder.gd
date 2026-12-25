@@ -12,6 +12,8 @@ var _count := 0  # samples written since the last reset
 var _wait := 0.0
 ## The best stop so far: station, error in metres, and its sample number.
 var best := {}
+## The route the train was on, southbound or northbound.
+var route: RouteData
 
 
 func _init() -> void:

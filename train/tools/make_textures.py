@@ -122,6 +122,8 @@ def led(box, lines, color, pitch=4):
 stations = json.load(open(os.path.join(ROOT, "data", "route.json"), encoding="utf-8"))["stations"]
 last = stations[-1]
 led((0, 0, 768, 256), [(last["name_bn"], 0.38, 0.44), (last["name_en"], 0.79, 0.30)], (255, 140, 20))
+first = stations[0]  # the other way, found by TrainView.show_destination()
+led((1152, 736, 768, 256), [(first["name_bn"], 0.38, 0.40), (first["name_en"], 0.79, 0.30)], (255, 140, 20))
 
 # Cab screens: train information, signalling and camera pictures.
 def screen(x0, title):

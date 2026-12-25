@@ -336,7 +336,7 @@ func _add_yard() -> void:
 	lit.surface_set_material(0, _lamp_glow)
 	_add("LampHeads", lit)
 	_sign("DIABARI DEPOT", "দিয়াবাড়ি ডিপো", Vector3(YARD_X.x - 0.2, 2.2, _z(-640.0)), -PI / 2.0, 0.9)
-	_sign("STOP · 25 km/h", "থামুন", Vector3(Track.YARD_X - 3.0, 2.0, _z(SHED_TO_M + 14.0)), 0.0, 0.32)
+	_sign("STOP · 25 km/h", "থামুন", Vector3(Track.YARD_X - 3.4, 2.0, _z(SHED_TO_M + 14.0)), 0.0, 0.32)
 
 
 ## A green board with white writing, facing `turn` radians from +Z.

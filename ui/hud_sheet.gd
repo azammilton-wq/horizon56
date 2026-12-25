@@ -7,7 +7,7 @@ const Style := preload("res://ui/hud_style.gd")
 const INK_MASK := preload("res://ui/art/ink.png")
 
 ## Same numbers as Hud.Screen.
-enum Kind { START, DRIVING, PAUSED, FINISHED, GRAPHICS, CREDITS, SETTINGS, FREE, WEATHER, ENDED, CAREER, LEVEL, RESULT, DEPOT_START, FAILED }
+enum Kind { START, DRIVING, PAUSED, FINISHED, GRAPHICS, CREDITS, SETTINGS, FREE, WEATHER, ENDED, CAREER, LEVEL, RESULT, DEPOT_START, FAILED, LAP, SHIFT_END }
 
 const STAMP_SHADER := "shader_type canvas_item;
 uniform sampler2D ink : repeat_enable;
@@ -25,6 +25,9 @@ var stops: Array = []
 var summary := {}
 ## Upright rule between the two groups of boxes on the free drive form.
 var split := Rect2()
+var split_top := Rect2()
+## At the head of the free drive form.
+var form_note := ""
 ## Departure time on the start screen.
 var time_text := "08:10"
 var held_text := ""
@@ -72,14 +75,15 @@ func _draw() -> void:
 			Style.down(self, paper.get_center().x, paper.position.y + 84, paper.end.y - Style.MIN_TOUCH, Style.INK, 3.0)
 		Kind.FREE:
 			_sheet(paper)
-			_heading(paper, "Free drive", 84.0, "No score, no timetable")
-			Style.down(self, split.position.x, split.position.y, split.end.y, Style.INK, 3.0)
+			_heading(paper, "Free drive", 84.0, form_note)
+			for rule: Rect2 in [split, split_top]:
+				Style.down(self, rule.position.x, rule.position.y, rule.end.y, Style.INK, 3.0)
 		Kind.WEATHER:
 			_sheet(paper)
 			_heading(paper, "Time and weather", 84.0)
 		Kind.FINISHED: _draw_trip_sheet()
 		Kind.GRAPHICS: _draw_graphics()
-		Kind.CAREER, Kind.LEVEL, Kind.RESULT, Kind.DEPOT_START, Kind.FAILED: _draw_card()
+		Kind.CAREER, Kind.LEVEL, Kind.RESULT, Kind.DEPOT_START, Kind.FAILED, Kind.LAP, Kind.SHIFT_END: _draw_card()
 		Kind.CREDITS:
 			_sheet(paper)
 			_heading(paper, "Credits and licences", 84.0)
@@ -90,8 +94,9 @@ func _draw_card() -> void:
 	_heading(paper, card.get("title", ""), 84.0, card.get("note", ""))
 	var y := paper.position.y + 84.0
 	if card.has("stars"):
-		for i in 3:
-			Style.star(self, Vector2(paper.get_center().x + (i - 1) * 76, y + 50), 30, i < int(card.stars), Style.INK)
+		var most: int = card.get("of", 3)
+		for i in most:
+			Style.star(self, Vector2(paper.get_center().x + (i - (most - 1) * 0.5) * 76, y + 50), 30, i < int(card.stars), Style.INK)
 		y += 96.0
 	for line: Array in card.get("lines", []):
 		Style.text(self, Rect2(paper.position.x + 24, y, 150, 44), line[0], 20, Style.INK_SOFT, HORIZONTAL_ALIGNMENT_LEFT, Style.regular())
@@ -202,7 +207,7 @@ func _draw_trip_sheet() -> void:
 func _draw_stop(stop: Dictionary, y: float, h: float) -> void:
 	var p := paper
 	var missed: bool = stop.get("missed", false)
-	var size_ := 24
+	var size_ := mini(24, floori(h * 0.82))
 	Style.text(self, Rect2(p.position.x + 24, y, p.size.x * 0.3, h), str(stop.get("name", "")), size_, Style.INK, HORIZONTAL_ALIGNMENT_LEFT)
 	var late: bool = stop.get("late", false)
 	var cells := {

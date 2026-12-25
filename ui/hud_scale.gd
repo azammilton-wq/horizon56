@@ -16,12 +16,16 @@ var label := ""
 var last := 10
 ## The pointer cannot pass this step. Used for the end of the line.
 var limit := 10
+## Nor go below this one.
+var least := 0
 var step := 0: set = _set_step
 var value_text := "": set = _set_value_text
 ## Names under the scale by step. More than that many steps get only ticks.
 var marks: Dictionary[int, String] = {}
 ## Drawn as the line diagram, with the train as the pointer.
 var is_line := false
+## The train on the line points the other way.
+var backwards := false
 
 var _finger := -1
 
@@ -72,7 +76,7 @@ func _pad() -> float:
 func _follow(point: Vector2) -> void:
 	var pad := _pad()
 	var share := (point.x - global_position.x - pad) / maxf(size.x - pad * 2.0, 1.0)
-	var to := clampi(roundi(share * last), 0, mini(limit, last))
+	var to := clampi(roundi(share * last), least, mini(limit, last))
 	if to != step:
 		step = to
 		changed.emit(to)
@@ -124,11 +128,11 @@ func _draw_line_scale() -> void:
 	for i in last + 1:
 		var x := x_of(i)
 		draw_rect(Rect2(x - 7, y - 17, 14, 34), Style.INK)
-		draw_rect(Rect2(x - 3.5, y - 13.5, 7, 27), Style.INK_SOFT if i > limit else Style.STRIP)
+		draw_rect(Rect2(x - 3.5, y - 13.5, 7, 27), Style.INK_SOFT if i > limit or i < least else Style.STRIP)
 		var title: String = marks.get(i, "")
 		var words := title.split(" ")
 		var one_line := words.size() < 2 or Style.width_of(title, FONT, Style.heavy()) <= cell - 4.0
-		var ink := Style.INK_SOFT if i > limit else Style.INK
+		var ink := Style.INK_SOFT if i > limit or i < least else Style.INK
 		var font := Style.heavy() if i == step else Style.bold()
 		if one_line:
 			Style.text(self, Rect2(x - cell * 0.5 + 2, y + 24, cell - 4, 22), title, FONT, ink, HORIZONTAL_ALIGNMENT_CENTER, font)
@@ -138,4 +142,7 @@ func _draw_line_scale() -> void:
 	var at := Vector2(x_of(step), y)
 	if _finger != -1:
 		draw_rect(Rect2(at.x - 48, y - 24, 96, 48), Color(Style.INK, 0.15))
+	if backwards:
+		draw_set_transform(Vector2(at.x * 2.0, 0.0), 0.0, Vector2(-1.0, 1.0))
 	Style.train(self, at, 0.72)
+	draw_set_transform(Vector2.ZERO)

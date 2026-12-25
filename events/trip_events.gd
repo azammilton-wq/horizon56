@@ -41,6 +41,7 @@ var emergencies := 0
 
 var _route: RouteData
 var _realistic := false
+var _traffic := false
 var _active := {}
 var _sim: TrainSim
 var _crowd: Node
@@ -78,6 +79,13 @@ func signal_red() -> bool:
 	return _active.has(Kind.RED_SIGNAL)
 
 
+## With other trains on the line the signals are red for a reason, so none here.
+func set_traffic(on: bool) -> void:
+	_traffic = on
+	if on and signal_red():
+		_end(Kind.RED_SIGNAL)
+
+
 ## Metres to the red signal, INF when there is none.
 func distance_to_signal() -> float:
 	return _signal_m - _sim.position_m if signal_red() else INF
@@ -100,6 +108,7 @@ func step(delta: float, sim: TrainSim, crowd: Node) -> void:
 		_sim = sim
 		sim.emergency.connect(_on_emergency)
 		sim.overspeed.connect(_on_overspeed)
+		sim.passed_red.connect(_fail.bind("You passed a red signal."))
 	if failed or sim.trip_finished:
 		return
 	if rush_hour and not _active.has(Kind.RUSH_HOUR):
@@ -109,7 +118,8 @@ func step(delta: float, sim: TrainSim, crowd: Node) -> void:
 		_start(Kind.SLIPPERY, "Wet rails. Brake early and use less power")
 	_blocked_door(delta, sim)
 	_near_edge(sim)
-	_red_signal(delta, sim)
+	if not _traffic:
+		_red_signal(delta, sim)
 
 
 # --- Blocked door ---
@@ -189,8 +199,8 @@ func _red_signal(delta: float, sim: TrainSim) -> void:
 
 # --- Penalties ---
 
-func _on_emergency(_reason: String) -> void:
-	if failed:
+func _on_emergency(reason: String) -> void:
+	if failed or reason == "Red signal passed":
 		return
 	emergencies += 1
 	penalty.emit(EMERGENCY_POINTS, "Emergency brake")

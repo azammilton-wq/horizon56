@@ -13,6 +13,8 @@ const TAIL_LAMP := Vector3(1.17, 1.54, -9.80)
 ## Real lights in the station where the train is, for each graphics level. ULTRA also has its own lamps.
 const STATION_LIGHTS: Array[int] = [2, 3, 4, 3]
 const HEADLIGHT_NIGHT := 60.0
+## Beyond this the halo shader draws nothing.
+const SIGNAL_REACH := 1410.0
 const FAR_AWAY := AABB(Vector3(-9000, -600, -9000), Vector3(18000, 1200, 18000))
 
 var _route: RouteData
@@ -32,7 +34,9 @@ var _beam_material: ShaderMaterial
 var _spill_material: ShaderMaterial
 var _spills: Array[GeometryInstance3D] = []
 var _station_lights: Array[OmniLight3D] = []
-var _aspects := PackedInt32Array()
+## Track.aspect_changes and the camera's place when the signal glows were last chosen.
+var _aspects_seen := -1
+var _chosen_from := Vector3.INF
 var _station := -1
 var _headlight: SpotLight3D
 var _night := 0.0
@@ -53,9 +57,8 @@ func prepare(level: int, track: Track, train: TrainView, city: Node) -> void:
 	_train = train
 	_halo_material = _material("halo")
 	if track != null:
-		_aspects.resize(track.signals.size())
-		_aspects.fill(-1)
-		var node := _halo_batch("Signals", track.signals.size())
+		_aspects_seen = -1
+		var node := _halo_batch("Signals", track.all_signals.size())
 		_halos = node.multimesh
 		_halo_node = node
 	if city != null:
@@ -116,20 +119,35 @@ func set_look(look: Dictionary, sight: float) -> void:
 
 func update_from(sim: TrainSim, camera: Camera3D, view: int) -> void:
 	if _track != null and _halo_node != null and _halo_node.visible:
-		for i in _aspects.size():
-			var aspect: int = _track.signals[i].aspect
-			if aspect != _aspects[i]:
-				_aspects[i] = aspect
-				var at := _route.transform_at(_track.signals[i].at_m).translated_local(
-						Vector3(Track.SIGN_X, LineParts.lamp_height(aspect), 0.12))
-				_halos.set_instance_transform(i, at)
-				_halos.set_instance_color(i, Track.LAMPS[aspect])
-				_halos.set_instance_custom_data(i, Color(0.42, 0.0135, 0.0, 3.5))
+		var eye := camera.global_position if camera != null else Vector3.INF
+		if _track.aspect_changes != _aspects_seen or eye.distance_squared_to(_chosen_from) > 4.0:
+			_aspects_seen = _track.aspect_changes
+			_chosen_from = eye
+			_choose_signals(eye)
 	if _beam != null:
 		# From the cab one looks along the beam, where a cone looks wrong.
 		_beam.visible = view == CameraRig.View.OUTSIDE and maxf(_night, _mist - 0.3) > 0.02
 	if _night > 0.02 and not _station_lights.is_empty():
 		_move_station_lights(sim.position_m)
+
+
+## Glows only for the signals that shine towards the camera within the reach of the glow.
+## The line has more than forty, for both directions, and a glow seen from behind would
+## still cost its pixels.
+func _choose_signals(eye: Vector3) -> void:
+	var count := 0
+	for item in _track.all_signals:
+		var at: Transform3D = item.frame.translated_local(Vector3(0.0, LineParts.lamp_height(item.aspect), 0.12))
+		if eye.is_finite():
+			var to_eye := eye - at.origin
+			var far := to_eye.length()
+			if far > SIGNAL_REACH or (far > 20.0 and to_eye.dot(at.basis.z) < 0.0):
+				continue
+		_halos.set_instance_transform(count, at)
+		_halos.set_instance_color(count, Track.LAMPS[item.aspect])
+		_halos.set_instance_custom_data(count, Color(0.42, 0.0135, 0.0, 3.5))
+		count += 1
+	_halos.visible_instance_count = count
 
 
 ## The lights stand in the station that the train is in, or the next one.

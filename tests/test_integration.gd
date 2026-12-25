@@ -37,6 +37,8 @@ func _run() -> void:
 	_check(_main.is_ready_to_play(), "loading ends")
 	_main.set_process(false)
 	_hud = _main.get_node("Hud")
+	# The other trains have tests of their own.
+	_main.settings.traffic = false
 
 	if _main._city != null:
 		var credits: String = _main._hud._credits.credits_text()
