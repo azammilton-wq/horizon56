@@ -149,7 +149,7 @@ Approved by the owner on 24 December 2026. All use the game's own scene, take th
 
 ### Phase 4B: other trains and the loop
 
-Asked for by the owner on 25 December 2026. Status: noted, not started. Proposed place: after 0.4.1 and before Phase 5, as 0.5.0, because the final speed work has to count the extra trains.
+Asked for by the owner on 25 December 2026. Status: started on 25 December 2026, details in docs/PHASE4B_INTERFACES.md. Comes after 0.4.1 and before Phase 5, as 0.5.0, because the final speed work has to count the extra trains.
 
 Other trains:
 
@@ -166,7 +166,7 @@ Loop:
 
 New work: points and turnback tracks at both ends, driving the line northbound (signals, stop marks, platform side, announcements, passengers, timetable), and changing ends in the cab.
 
-Open question: how often trains run (suggested: every 6 to 8 minutes, closer at rush hour).
+Decided: a train every 6 to 8 minutes, closer at rush hour. The loop is in free drive and in the career.
 
 ### Phase 5: finish
 
