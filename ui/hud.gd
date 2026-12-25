@@ -86,6 +86,8 @@ var career: Career: set = _set_career
 var depot_offered := false
 ## There is a recording of the trip that can be played back.
 var best_moment_offered := false
+## The switch panel lies over the desk, so the lever is put away under it.
+var panel_open := false: set = _set_panel_open
 ## The trip has a switch panel.
 var cab_offered := false: set = _set_cab_offered
 
@@ -706,6 +708,15 @@ func _station(index: int) -> String:
 	return _line.names[index] if index < _line.names.size() else ""
 
 
+func _set_panel_open(on: bool) -> void:
+	if on == panel_open:
+		return
+	panel_open = on
+	if _root != null:
+		lever.let_go()
+		lever.visible = mode == TrainSim.Mode.REALISTIC and not on
+
+
 func _set_cab_offered(on: bool) -> void:
 	cab_offered = on
 	if _root != null:
@@ -863,7 +874,7 @@ func _apply_mode() -> void:
 	var easy := mode == TrainSim.Mode.EASY
 	go_button.visible = easy
 	brake_button.visible = easy
-	lever.visible = not easy
+	lever.visible = not easy and not panel_open
 	emergency_button.hold_time = EMERGENCY_HOLD if easy else 0.0
 	emergency_button.plate_text = "EMERGENCY"
 	_ruler.tolerance = TOLERANCE_EASY if easy else TOLERANCE_REALISTIC
@@ -978,6 +989,9 @@ func _layout_desk(view: Vector2, s: Rect2) -> void:
 	_line.right = view.x - s.end.x
 	_place(_line, Rect2(0, strip_y, view.x, HudLine.HEIGHT))
 	_place(pause_button, Rect2(s.end.x - HudLine.PAUSE_WIDTH, maxf(strip_y, s.position.y), HudLine.PAUSE_WIDTH, Style.MIN_TOUCH))
+
+	# The switch panel is called from a corner of the sky, clear of the track.
+	_place(cab_button, Rect2(s.end.x - 110.0, strip_y + HudLine.HEIGHT + 4.0, 110.0, Style.MIN_TOUCH))
 
 	var bottom := s.end.y
 	var top := bottom - DESK_HEIGHT

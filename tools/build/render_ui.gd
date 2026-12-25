@@ -14,7 +14,9 @@ func _init() -> void:
 
 func _run() -> void:
 	_out = OS.get_cmdline_user_args()[0]
-	root.content_scale_size = Vector2i(1280, 720)
+	var wide := 1600 if OS.get_cmdline_user_args().has("wide") else 1280
+	root.size = Vector2i(wide, 720)
+	root.content_scale_size = Vector2i(wide, 720)
 	_main = load("res://main/main.tscn").instantiate()
 	root.add_child(_main)
 	for i in 3:
@@ -31,8 +33,19 @@ func _run() -> void:
 				root.get_texture().get_image().save_png("%s/ui_00_loading_later.png" % _out)
 	_main.set_process(false)
 	_hud = _main.get_node("Hud")
+	# No cutscene may run over the screens: the opening starts one frame late.
+	_main.settings.cutscenes = false
+	for i in 3:
+		await process_frame
+	if _main._film != null:
+		_main._film.skip()
+	_main.set_process(false)
 	_main._refresh(1.0)
 	_hud._message.set_process(false)
+	if OS.get_cmdline_user_args().has("career"):
+		await _career_screens()
+		quit()
+		return
 	await _save("ui_01_start")
 	_hud._open(Hud.Screen.SETTINGS)
 	await _save("ui_06_settings")
@@ -117,7 +130,48 @@ func _run() -> void:
 	await _save("ui_20_finish_missed")
 	_hud.show_finished(score.rows, {"points": 92.0, "stars": 5, "verdict": "EXCELLENT", "best": 92.0, "new_best": true})
 	await _save("ui_21_finish")
+	await _career_screens()
 	quit()
+
+
+## The screens of the career and of realistic mode. The career shown is made up
+## and never saved.
+func _career_screens() -> void:
+	var career := Career.new()
+	career.read_only = true
+	for i in 6:
+		career.results[Career.LEVELS[i].id] = {"stars": [3, 2, 3, 1, 2, 1][i], "points": 70.0}
+	_main.show_start()
+	_main.career = career
+	_hud.career = career
+	_hud.depot_offered = true
+	_hud.show_start()
+	await _save("ui_30_start_career")
+	_hud._open(Hud.Screen.CAREER)
+	await _save("ui_31_career")
+	_hud._on_card(5)
+	await _save("ui_32_level")
+	_hud.best_moment_offered = true
+	_hud.show_result({"level": 4, "stars": 2, "reached": "71 of 100 points", "unlocked": [6]})
+	await _save("ui_33_result")
+	_hud.show_failed("You passed a red signal.")
+	await _save("ui_35_failed")
+	_main.show_start()
+	_hud._choose(TrainSim.Mode.REALISTIC)
+	_hud._on_start()
+	await _save("ui_36_depot_choice")
+	_hud._on_back()
+	_hud._open(Hud.Screen.SETTINGS)
+	await _save("ui_37_settings")
+	_main.show_start()
+	_hud._on_depot(true)
+	while not _main.is_ready_to_play():
+		await process_frame
+	_step(1.0)
+	await _save("ui_38_depot_dark")
+	_main._panel.close()
+	_step(0.5)
+	await _save("ui_39_depot_desk")
 
 
 func _step(seconds: float) -> void:

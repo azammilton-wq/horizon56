@@ -199,7 +199,7 @@ func _ready() -> void:
 	loading.finish()
 	_use_settings()
 	_diagnostics.reset_window()
-	if not settings.opening_seen and _films_wanted():
+	if state == State.START and not settings.opening_seen and _films_wanted():
 		settings.opening_seen = true
 		settings.save()
 		_play_films([[Film.OPENING, {}]], Callable())
@@ -307,7 +307,8 @@ func _start(setup: TripSetup) -> void:
 				else "move the lever to power"), 6.0)
 	Diagnostics.note("%s started, mode %d, from %s at %s, %s" % ["free drive" if trip.free_drive else "trip", mode,
 			route.stations[trip.start_station].name_en, trip.time_text(), trip.weather_text().to_lower()])
-	_prepare_look()
+	# A look not seen before is made ready first, then the film may start.
+	await _prepare_look()
 	_open_trip_film()
 
 
@@ -317,9 +318,9 @@ func _open_trip_film() -> void:
 		return
 	if in_depot:
 		_play_films([[Film.DEPOT, {}]], Callable())
-	elif not _trip_start_shown and trip.start_station == 0:
+	elif not _trip_start_shown:
 		_trip_start_shown = true
-		_play_films([[Film.TRIP_START, {}]], Callable())
+		_play_films([[Film.TRIP_START, {"station": trip.start_station}]], Callable())
 
 
 func pause() -> void:
@@ -371,6 +372,7 @@ func _refresh(delta: float) -> void:
 	_light_headlights(_is_dark())
 	if _panel_layer != null:
 		_panel_layer.visible = _hud.screen == Hud.Screen.DRIVING and state != State.CUTSCENE
+	_hud.panel_open = _panel != null and _panel.visible
 	if _sound != null and state != State.LOADING:
 		if _crowd != null:
 			_sound.set_crowd(_crowd_level())
@@ -616,6 +618,9 @@ func _play_films(films: Array, after: Callable) -> void:
 
 func _next_film() -> void:
 	var film: Array = _films.pop_front()
+	# The film stops the frames of Main, so the panel is put away here.
+	if _panel_layer != null:
+		_panel_layer.visible = false
 	_film.play(film[0], film[1])
 
 
@@ -629,6 +634,10 @@ func _on_film_finished(_id: int) -> void:
 	_set_look()
 	if _after_films.is_valid():
 		_after_films.call()
+	_diagnostics.reset_window()
+	# The phone may have been put away while the film ran.
+	if _away:
+		pause()
 
 
 ## Leaving a trip also leaves its cutscene.
@@ -901,8 +910,9 @@ func _on_trip_completed() -> void:
 		if score.is_full() and arrived:
 			films.append([Film.ARRIVAL, {}])
 		if not result.get("unlocked", []).is_empty():
-			films.append([Film.UNLOCK, {"level": result.unlocked[0], "title": Career.LEVELS[result.unlocked[0]].title}])
-	_hud.best_moment_offered = _film != null
+			var opened: int = result.unlocked[0]
+			films.append([Film.UNLOCK, {"item": Career.item_of(opened), "title": Career.LEVELS[opened].title}])
+	_hud.best_moment_offered = _film != null and _film.has_best_moment()
 	_play_films(films, _show_sheets.bind(summary, result))
 
 

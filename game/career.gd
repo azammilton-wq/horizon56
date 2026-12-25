@@ -194,6 +194,20 @@ static func setup_for(index: int, depot_available := true) -> TripSetup:
 	return out
 
 
+## What a level brings that is new, by the names of CutscenePlayer's UNLOCK.
+static func item_of(index: int) -> String:
+	var level: Dictionary = LEVELS[index]
+	if level.get("depot", false):
+		return "depot"
+	if level.mode == TrainSim.Mode.REALISTIC and LEVELS[index - 1].mode != TrainSim.Mode.REALISTIC:
+		return "realistic"
+	if level.weather != CLEAR:
+		return "rain" if level.weather == RAIN else "fog"
+	if level.hour >= 19.0:
+		return "night"
+	return "rush" if level.id == "rush_hour" else "longer"
+
+
 ## Stars for a finished trip, 0 to 3.
 static func rate(index: int, score: TripScore, failed := false) -> int:
 	if failed or score.trip_stars() == 0:
