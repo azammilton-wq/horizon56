@@ -149,7 +149,7 @@ Approved by the owner on 24 December 2026. All use the game's own scene, take th
 
 ### Phase 4B: other trains and the loop
 
-Asked for by the owner on 25 December 2026. Status: started on 25 December 2026, details in docs/PHASE4B_INTERFACES.md. Comes after 0.4.1 and before Phase 5, as 0.5.0, because the final speed work has to count the extra trains.
+Asked for by the owner on 25 December 2026. Status: built as 0.5.0 on 25 December 2026, waiting for the owner's phone test. Details in docs/PHASE4B_INTERFACES.md. Comes after 0.4.1 and before Phase 5, as 0.5.0, because the final speed work has to count the extra trains.
 
 Other trains:
 
