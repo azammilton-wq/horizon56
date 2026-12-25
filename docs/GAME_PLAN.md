@@ -147,6 +147,27 @@ Approved by the owner on 24 December 2026. All use the game's own scene, take th
 | 5 | Depot wake-up: lights, pantograph, spark | Realistic mode | 12 to 15 s | With the depot |
 | 6 | Career unlocks: a shot of the new item | On each unlock | 5 to 8 s | With the career |
 
+### Phase 4B: other trains and the loop
+
+Asked for by the owner on 25 December 2026. Status: noted, not started. Proposed place: after 0.4.1 and before Phase 5, as 0.5.0, because the final speed work has to count the extra trains.
+
+Other trains:
+
+- Computer-driven trains run on both tracks, stop at the stations, open doors and carry on, each with its own small random delays.
+- Some come out of the Diabari depot at random times, and some go back in.
+- Signals turn red because a train is really in the section ahead. The player also waits at red when another train leaves the depot or uses the points. This replaces most of the random red signals of 0.4.0.
+- Two trains never share a section, and no train may block the player for ever.
+
+Loop:
+
+- At Agargaon all passengers get off, the player drives past the station to a turnback track, changes to the cab at the other end, and comes back to the northbound platform.
+- The player then drives Agargaon to Uttara North, turns back there the same way, and starts again. Going into the depot ends the loop.
+- The score is kept per lap, and the loop can be ended at any station.
+
+New work: points and turnback tracks at both ends, driving the line northbound (signals, stop marks, platform side, announcements, passengers, timetable), and changing ends in the cab.
+
+Open question: how often trains run (suggested: every 6 to 8 minutes, closer at rush hour).
+
 ### Phase 5: finish
 
 | Agent | Work |
@@ -192,7 +213,7 @@ The game must show a credit to OpenStreetMap contributors. Every free sound, mod
 
 ## 9. Needed from the owner
 
-1. Huawei model name and RAM
+1. Huawei model name and RAM (received: STK-L21, Kirin 710F, 6 GB, 2340 x 1080)
 2. The repository set to private
 3. Photos of the train, cab, stations and view, where photography is allowed
 4. About 15 minutes of play testing after each phase
