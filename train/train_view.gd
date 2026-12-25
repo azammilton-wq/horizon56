@@ -24,6 +24,10 @@ const PASSENGER_TURN := deg_to_rad(48.0)
 const PASSENGER_PITCH := deg_to_rad(-3.0)
 ## Full saloons are drawn up to this distance from the camera, plain ones beyond.
 const SALOON_RANGE := 45.0
+## Meshes that all cars share. Each is drawn once for the whole train, as copies,
+## so it costs one draw call per surface and not one per car.
+const SHARED: PackedStringArray = ["bogie", "axle", "doors_front", "doors_back", "under", "body_mid",
+		"body_head", "nose", "panto_base"]
 const MODEL := "res://train/model/%s.res"
 const MODELS: PackedStringArray = ["body_head", "body_mid", "nose", "under", "bogie", "axle", "doors_front",
 	"doors_back", "wiper1", "wiper2", "wiper3", "saloon", "saloon_head", "saloon_far", "cab", "lever", "lamps", "display", "panto_base",
@@ -57,6 +61,13 @@ var _last_m := INF
 
 
 ## Call before setup() to use another livery than the one in train/brand/.
+## Shared mesh name: [MultiMesh, the hidden nodes its copies follow].
+var _batches := {}
+## False while the camera is in the leading cab. From there the cars behind are
+## out of sight, and drawn one by one they are left out.
+var _copies := true
+
+
 func use_livery(new_livery: TrainLivery) -> void:
 	livery = new_livery
 
@@ -66,13 +77,19 @@ func setup(route: RouteData) -> void:
 	if _cars.is_empty():
 		_build()
 	_place(route.stations[0].stop_m)
+	_place_copies()
 
 
 func update_from(sim: TrainSim) -> void:
 	_place(sim.position_m)
+	# A cold train stands with its pantographs down. A moving one has them up.
+	var cold := dressing.systems != null and sim.speed < 0.1
+	set_pantograph(dressing.systems.pantograph_up if cold else 1.0)
 	_move_springs(sim)
 	_move_doors(sim.door_fraction)
 	_update_desk(sim)
+	_choose_copies()
+	_place_copies()
 	# The platform camera is part of realistic driving only.
 	if dressing.systems != null:
 		platform_camera.update_from(sim, _route)
@@ -87,6 +104,15 @@ func set_cab(systems: CabSystems, events: TripEvents = null) -> void:
 	dressing.events = events
 	if systems == null:
 		platform_camera.showing = false
+		set_pantograph(1.0)
+	else:
+		set_pantograph(systems.pantograph_up)
+
+
+## 0 folded down to 1 on the wire. Trains are up unless the cab says otherwise.
+func set_pantograph(raised: float) -> void:
+	for arm in _pantographs:
+		arm.set_raised(raised)
 
 
 func lamp_material(lit: bool) -> Material:
@@ -204,6 +230,65 @@ func _build() -> void:
 		_springs.append(CarSprings.new(i))
 		_add_body(i, body)
 	_add_lights()
+	# Forward+ already draws equal meshes together. Compatibility, which phones
+	# use, needs one draw call for each, unless they are copies of one batch.
+	if not GraphicsQuality.is_forward_plus():
+		_batch_shared()
+
+
+## The nodes stay where they were. They lend their places to the copies and still
+## cast the shadows, each car by itself, so the shadow passes skip the far cars.
+func _batch_shared() -> void:
+	for name in SHARED:
+		var nodes: Array[Node3D] = []
+		for node: MeshInstance3D in find_children("*", "MeshInstance3D", true, false):
+			if node.mesh == _meshes[name]:
+				nodes.append(node)
+				node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY
+		var many := MultiMesh.new()
+		many.transform_format = MultiMesh.TRANSFORM_3D
+		many.mesh = _meshes[name]
+		many.instance_count = nodes.size()
+		var view := MultiMeshInstance3D.new()
+		view.name = "All" + name.to_pascal_case()
+		view.multimesh = many
+		view.gi_mode = GeometryInstance3D.GI_MODE_DYNAMIC
+		view.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(view)
+		_batches[name] = [many, nodes]
+	_place_copies()
+
+
+func _choose_copies() -> void:
+	var camera := get_viewport().get_camera_3d() if is_inside_tree() else null
+	var wanted := true
+	if camera != null:
+		var at := _bodies[0].global_transform.affine_inverse() * camera.global_position
+		wanted = not (at.z > TrainMesh.FRONT and at.z < TrainMesh.CAB_WALL and at.y > TrainMesh.FLOOR
+				and at.y < TrainMesh.CEILING and absf(at.x) < TrainMesh.INNER_WIDTH)
+	if wanted == _copies:
+		return
+	_copies = wanted
+	for name: String in _batches:
+		(get_node("All" + name.to_pascal_case()) as Node3D).visible = wanted
+		for node: Node3D in _batches[name][1]:
+			(node as GeometryInstance3D).cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY \
+					if wanted else GeometryInstance3D.SHADOW_CASTING_SETTING_ON
+
+
+func _place_copies() -> void:
+	if not _copies:
+		return
+	for batch: Array in _batches.values():
+		var many: MultiMesh = batch[0]
+		for i in batch[1].size():
+			var node: Node3D = batch[1][i]
+			var place := node.transform
+			var up := node.get_parent() as Node3D
+			while up != self:
+				place = up.transform * place
+				up = up.get_parent() as Node3D
+			many.set_instance_transform(i, place)
 
 
 func _add_bogie(car: Node3D, node_name: String) -> void:

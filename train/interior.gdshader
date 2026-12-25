@@ -28,6 +28,11 @@ varying vec3 eye;
 varying vec3 local_n;
 varying vec3 local_t;
 varying vec3 local_b;
+// The same three in the world. A copy of a shared mesh has its own place, which
+// only vertex() knows.
+varying vec3 world_n;
+varying vec3 world_t;
+varying vec3 world_b;
 
 void vertex() {
 	place = VERTEX;
@@ -35,6 +40,9 @@ void vertex() {
 	local_n = NORMAL;
 	local_t = TANGENT;
 	local_b = BINORMAL;
+	world_n = (MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz;
+	world_t = (MODEL_MATRIX * vec4(TANGENT, 0.0)).xyz;
+	world_b = (MODEL_MATRIX * vec4(BINORMAL, 0.0)).xyz;
 }
 
 void fragment() {
@@ -71,7 +79,8 @@ void fragment() {
 	ALBEDO = paint * (1.0 - metal * 0.7) * COLOR.rgb;
 	ROUGHNESS = 1.0 - gloss * 0.8;
 	SPECULAR = 0.3;
-	NORMAL = normalize((VIEW_MATRIX * MODEL_MATRIX * vec4(n, 0.0)).xyz);
+	vec3 turned = world_t * bump.x + world_b * bump.y + world_n * bump.z;
+	NORMAL = normalize((VIEW_MATRIX * vec4(turned, 0.0)).xyz);
 	EMISSION = (matte + mirror * (room + shine * 1.5 * power)) * COLOR.rgb;
 }
 

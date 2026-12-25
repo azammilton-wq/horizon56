@@ -47,7 +47,9 @@ class Faces:
 		var k := points.size() - 4
 		indices.append_array([k, k + 1, k + 2, k, k + 2, k + 3])
 
-	func add_to(mesh: ArrayMesh, material: Material) -> void:
+	## `low` draws the same thing with fewer triangles, and is used from the distance
+	## at which it is `error` metres or less from this one, under a pixel.
+	func add_to(mesh: ArrayMesh, material: Material, low: Faces = null, error := 0.0) -> void:
 		if points.is_empty():
 			return
 		var arrays := []
@@ -58,9 +60,20 @@ class Faces:
 		arrays[Mesh.ARRAY_CUSTOM0] = kinds
 		arrays[Mesh.ARRAY_CUSTOM1] = paints
 		arrays[Mesh.ARRAY_INDEX] = indices
+		var lods := {}
+		if low != null and low.indices.size() * 10 < indices.size() * 9:
+			arrays[Mesh.ARRAY_VERTEX] = points + low.points
+			arrays[Mesh.ARRAY_NORMAL] = normals + low.normals
+			arrays[Mesh.ARRAY_TEX_UV] = uvs + low.uvs
+			arrays[Mesh.ARRAY_CUSTOM0] = kinds + low.kinds
+			arrays[Mesh.ARRAY_CUSTOM1] = paints + low.paints
+			var far := low.indices.duplicate()
+			for i in far.size():
+				far[i] += points.size()
+			lods[error] = far
 		var format := (Mesh.ARRAY_CUSTOM_RGBA8_UNORM << Mesh.ARRAY_FORMAT_CUSTOM0_SHIFT) \
 				| (Mesh.ARRAY_CUSTOM_RGBA8_UNORM << Mesh.ARRAY_FORMAT_CUSTOM1_SHIFT)
-		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays, [], {}, format)
+		mesh.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, arrays, [], lods, format)
 		mesh.surface_set_material(mesh.get_surface_count() - 1, material)
 
 
@@ -71,6 +84,10 @@ var _cut_material: Material
 var _rng := RandomNumberGenerator.new()
 ## Share of the copies that show the faces being added now. 0 means all of them.
 var _share := 0.0
+## True while the low version of a part is made: round things get half the sides.
+var _low := false
+## The furthest the low version strays from the full one, in metres.
+var _error := 0.0
 
 
 func _init(solid_material: Material, cut_material: Material) -> void:
@@ -80,20 +97,41 @@ func _init(solid_material: Material, cut_material: Material) -> void:
 
 ## The mesh of a part, or null for an unknown name. Trees also come in a `simple` version.
 func build(kind: String, simple := false) -> ArrayMesh:
-	_solid = Faces.new()
-	_cut = Faces.new()
-	_rng.seed = hash(kind)
 	if not has_method("_" + kind):
 		push_error("No model for the city part " + kind)
 		return null
+	# Trees are left alone: their leaf cards are nearly all of them.
+	var low: Faces = null
+	_error = 0.0
+	if not kind.begins_with("tree_"):
+		_make(kind, simple, true)
+		low = _solid
+	_make(kind, simple, false)
+	var mesh := ArrayMesh.new()
+	_solid.add_to(mesh, _solid_material, low, _error)
+	_cut.add_to(mesh, _cut_material)
+	return mesh
+
+
+func _make(kind: String, simple: bool, low: bool) -> void:
+	_solid = Faces.new()
+	_cut = Faces.new()
+	_low = low
+	_rng.seed = hash(kind)
 	if kind.begins_with("tree_"):
 		call("_" + kind, simple)
 	else:
 		call("_" + kind)
-	var mesh := ArrayMesh.new()
-	_solid.add_to(mesh, _solid_material)
-	_cut.add_to(mesh, _cut_material)
-	return mesh
+
+
+## Fewer sides for a round thing of radius r, noting how far that strays.
+func _sides(sides: int, r: float) -> int:
+	if not _low:
+		return sides
+	var fewer := mini(sides, maxi(3, ceili(sides * 0.5)))
+	if fewer < sides:
+		_error = maxf(_error, r * (1.0 - cos(PI / fewer)))
+	return fewer
 
 
 # --- Building blocks ---
@@ -146,6 +184,7 @@ func _box(low: Vector3, high: Vector3, map: int, paint: int, color := WHITE, til
 ## An upright or leaning tube between two points, smooth all round.
 func _tube(from: Vector3, to: Vector3, r0: float, r1: float, sides: int, map: int, paint: int, color := WHITE,
 		tile := Vector2(1, 1), shade := 1.0, capped := false) -> void:
+	sides = _sides(sides, maxf(r0, r1))
 	var way := (to - from).normalized()
 	var u := way.cross(Vector3.FORWARD if absf(way.z) < 0.9 else Vector3.RIGHT).normalized()
 	var v := way.cross(u)
@@ -414,7 +453,10 @@ func _drum(y: float, r := 0.62, high := 1.25) -> void:
 	var at := Vector3(0, y, 0)
 	var up := Vector3.UP
 	var step := high / 4.0
-	for i in 4:  # ribs
+	if _low:  # one smooth drum for the ribs
+		_error = maxf(_error, r * 0.045)
+		_tube(at, at + up * high, r, r, 16, Map.PLASTER, Paint.COPY, WHITE, Vector2(0.8, 0.24))
+	for i in (0 if _low else 4):  # ribs
 		_tube(at + up * (i * step), at + up * ((i + 0.86) * step), r, r, 16, Map.PLASTER, Paint.COPY, WHITE, Vector2(0.8, 0.06))
 		_tube(at + up * ((i + 0.86) * step), at + up * ((i + 1) * step), r * 0.955, r * 0.955, 16, Map.PLASTER, Paint.COPY,
 				WHITE, Vector2(0.8, 0.02), 0.7)
@@ -495,9 +537,10 @@ func _pole_body() -> void:
 	for k in 3:
 		var centre := Vector3(0.1 - 0.12 * k, 5.9 - 0.5 * k, 0.22 + 0.05 * k)
 		var r := 0.36 - 0.05 * k
-		for i in 12:
-			var a := TAU * i / 12.0
-			var b := TAU * (i + 1) / 12.0
+		var bits := _sides(12, r)
+		for i in bits:
+			var a := TAU * i / bits
+			var b := TAU * (i + 1) / bits
 			_tube(centre + Vector3(cos(a), sin(a), 0) * r, centre + Vector3(cos(b), sin(b), 0) * r, 0.05, 0.05, 5, Map.METAL,
 					Paint.OWN, Color(0.09, 0.09, 0.1), Vector2(0.1, 0.1))
 	for y: float in [5.3, 6.4]:

@@ -19,6 +19,8 @@ var _y := WIRE_Y
 var _v := 0.0
 var _flash_left := 0.0
 var _rest := 0.0
+## 0 folded on the roof to 1 pushing on the wire.
+var _raised := 1.0
 
 
 func build(meshes: Dictionary[String, ArrayMesh], glow: Texture2D) -> void:
@@ -34,9 +36,22 @@ func gap() -> float:
 	return WIRE_Y - _y
 
 
+## Folds or raises the arm. Below 1 it is held there, with no bounce and no sparks.
+func set_raised(raised: float) -> void:
+	if raised == _raised:
+		return
+	_raised = raised
+	_y = lerpf(TrainMesh.PANTOGRAPH.y + 0.45, WIRE_Y, raised)
+	_v = 0.0
+	_flash.visible = false
+	_pose(_y)
+
+
 ## wire_y: height of the wire above the car's own rails, from the leaning body.
 func update(delta: float, speed: float, travel: float, body: Transform3D) -> void:
 	# Hard points at the masts and small waves in the wire knock the head down.
+	if _raised < 1.0:
+		return
 	var rush := clampf(speed / 28.0, 0.0, 1.0)
 	var left := minf(delta, 0.1)
 	while left > 0.0:

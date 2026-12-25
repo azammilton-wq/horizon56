@@ -27,6 +27,9 @@ var _lists: Array[MultiMesh] = []
 var _nodes: Array[MultiMeshInstance3D] = []
 var _members: Array[Array] = []
 var _materials: Array[ShaderMaterial] = []
+## Lists that cast shadows do it with copies of the far model, which has a quarter
+## of the triangles and the same outline at the size of a shadow.
+var _casters: Array[MultiMeshInstance3D] = []
 var _rows := PackedVector4Array()
 var _shades: MultiMesh
 var _shade_node: MultiMeshInstance3D
@@ -39,6 +42,7 @@ func _init() -> void:
 	var count := CrowdCast.PEOPLE.size() * 2 * SIZES.size()
 	_lists.resize(count)
 	_nodes.resize(count)
+	_casters.resize(count)
 	for i in count:
 		_members.append([])
 	_rows.resize(FRAMES * 3)
@@ -78,6 +82,7 @@ func set_level(new_level: int) -> void:
 		# This level does without the closest models.
 		for p: Person in _members[i].duplicate():
 			_leave(p)
+		_drop_caster(i)
 		_nodes[i].queue_free()
 		_nodes[i] = null
 		_lists[i] = null
@@ -104,6 +109,9 @@ func follow(eye: Vector3) -> void:
 	for i in _nodes.size():
 		if _nodes[i] != null:
 			_nodes[i].custom_aabb = _box
+		if _casters[i] != null:
+			_casters[i].custom_aabb = _box
+			_casters[i].multimesh.custom_aabb = _box
 	_shade_node.custom_aabb = _box
 
 
@@ -134,15 +142,20 @@ func hide_person(p: Person) -> void:
 func write(p: Person) -> void:
 	if p.list < 0:
 		return
-	var mesh := _lists[p.list]
 	var basis := Basis(Vector3.UP, p.yaw).scaled_local(Vector3(p.wide, 1.0, p.wide))
-	mesh.set_instance_transform(p.slot, Transform3D(basis, p.at))
-	mesh.set_instance_custom_data(p.slot, Color(p.clip + 16 * p.clip_before, p.phase, p.phase_before, p.mixed))
-	mesh.set_instance_color(p.slot, Color(p.tint_a, p.tint_b, p.look, p.frame + p.seed))
+	_put(_lists[p.list], p, basis)
+	if _casters[p.list] != null:
+		_put(_casters[p.list].multimesh, p, basis)
 	var ahead := Vector3(0, 0, -0.05) if not p.seated else Vector3(0, 0, -0.22)
 	_shades.set_instance_transform(p.shade_slot, Transform3D(Basis(Vector3.UP, p.yaw).scaled_local(Vector3(0.62, 1.0, 0.56 if not p.seated else 0.80)),
 			p.at + Basis(Vector3.UP, p.yaw) * ahead + Vector3(0, 0.014, 0)))
 	_shades.set_instance_color(p.shade_slot, Color(1, 1, 1, p.frame + 0.5))
+
+
+func _put(mesh: MultiMesh, p: Person, basis: Basis) -> void:
+	mesh.set_instance_transform(p.slot, Transform3D(basis, p.at))
+	mesh.set_instance_custom_data(p.slot, Color(p.clip + 16 * p.clip_before, p.phase, p.phase_before, p.mixed))
+	mesh.set_instance_color(p.slot, Color(p.tint_a, p.tint_b, p.look, p.frame + p.seed))
 
 
 func _join(p: Person, list: int) -> void:
@@ -158,11 +171,16 @@ func _join(p: Person, list: int) -> void:
 	drawn += 1
 	if members.size() > mesh.instance_count:
 		mesh.instance_count = members.size() + 8  # forgets what it held
+		if _casters[list] != null:
+			_casters[list].multimesh.instance_count = mesh.instance_count
 		for other: Person in members:
 			write(other)
 	else:
 		write(p)
 	mesh.visible_instance_count = members.size()
+	if _casters[list] != null:
+		_casters[list].multimesh.visible_instance_count = members.size()
+		_casters[list].visible = true
 	_shades.visible_instance_count = _shade_members.size()
 	if members.size() == 1:
 		_materials[list].set_shader_parameter(&"frames", _rows)
@@ -188,6 +206,9 @@ func _leave(p: Person) -> void:
 	if last_shade != p and last_shade != last:
 		write(last_shade)
 	mesh.visible_instance_count = members.size()
+	if _casters[p.list] != null:
+		_casters[p.list].multimesh.visible_instance_count = members.size()
+		_casters[p.list].visible = not members.is_empty()
 	_shades.visible_instance_count = _shade_members.size()
 	if members.is_empty():
 		_nodes[p.list].visible = false
@@ -258,9 +279,41 @@ func _dress(list: int) -> void:
 	m.set_shader_parameter("sun_platform", 1.0 if shadows else 0.25)
 	_materials[list] = m
 	_nodes[list].material_override = m
-	_nodes[list].cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_ON if level == GraphicsQuality.Level.ULTRA and size == "mid" and not seated \
-			else GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	_nodes[list].cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	_nodes[list].visible = not _members[list].is_empty()
+	_drop_caster(list)
+	if level == GraphicsQuality.Level.ULTRA and size == "mid" and not seated:
+		_add_caster(list, _loaded[_paths(list + 1)[0]], m)
+
+
+func _add_caster(list: int, far: Mesh, material: ShaderMaterial) -> void:
+	var mesh := MultiMesh.new()
+	mesh.transform_format = MultiMesh.TRANSFORM_3D
+	mesh.use_colors = true
+	mesh.use_custom_data = true
+	mesh.mesh = far
+	mesh.instance_count = _lists[list].instance_count
+	mesh.visible_instance_count = _members[list].size()
+	mesh.custom_aabb = _box
+	var node := MultiMeshInstance3D.new()
+	node.name = "Shadow%d" % list
+	node.multimesh = mesh
+	node.custom_aabb = _box
+	node.material_override = material
+	node.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
+	node.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_SHADOWS_ONLY
+	node.visible = not _members[list].is_empty()
+	_casters[list] = node
+	add_child(node)
+	for p: Person in _members[list]:
+		write(p)
+
+
+func _drop_caster(list: int) -> void:
+	if _casters[list] != null:
+		remove_child(_casters[list])
+		_casters[list].queue_free()
+		_casters[list] = null
 
 
 func _head_at(height: float, seated: bool) -> Vector3:

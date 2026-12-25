@@ -25,6 +25,7 @@ func _initialize() -> void:
 	_test_wheels()
 	_test_springs()
 	_test_pantograph()
+	_test_lowered()
 	_test_desk()
 	_test_livery()
 	_test_budget()
@@ -181,6 +182,19 @@ func _test_livery() -> void:
 			"a train with the plain livery uses its colours and no sheet")
 	_check(_surface(_view.get_node("Car1/Body/Shell/Side"), "stripe").albedo_color == brand.stripe, "two trains can have different liveries")
 	other.free()
+
+
+func _test_lowered() -> void:
+	var arm := _view._pantographs[0]
+	var systems := CabSystems.new(true)
+	_view.set_cab(systems)
+	_show(1000.0)
+	_check(arm.gap() > 0.5, "a cold train has its pantograph down, %.2f m under the wire" % arm.gap())
+	_show(1000.5, 3.0)
+	_check(arm.gap() < 0.07, "a moving train has it up")
+	_view.set_cab(null)
+	_show(1000.5)
+	_check(arm.gap() < 0.001, "without a cab it is up")
 
 
 func _surface(node: MeshInstance3D, title: String) -> StandardMaterial3D:
